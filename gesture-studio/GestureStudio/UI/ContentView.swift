@@ -8,21 +8,26 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            switch controller.cameraAccess {
-            case .authorized:
+            switch controller.inputMode {
+            case .huskyLens, .replay:
                 studioBody
-            case .notDetermined:
-                ProgressView("Requesting camera…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.black)
-            case .denied, .restricted, .unavailable:
-                CameraDeniedView(
-                    access: controller.cameraAccess,
-                    onOpenSettings: { controller.openCameraSettings() },
-                    onRetry: {
-                        Task { await controller.bootstrap() }
-                    }
-                )
+            case .faceTimeVision:
+                switch controller.cameraAccess {
+                case .authorized:
+                    studioBody
+                case .notDetermined:
+                    ProgressView("Requesting camera…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color.black)
+                case .denied, .restricted, .unavailable:
+                    CameraDeniedView(
+                        access: controller.cameraAccess,
+                        onOpenSettings: { controller.openCameraSettings() },
+                        onRetry: {
+                            Task { await controller.bootstrap() }
+                        }
+                    )
+                }
             }
         }
         .background(Color.black)
@@ -45,8 +50,13 @@ struct ContentView: View {
     private var studioBody: some View {
         GeometryReader { geo in
             ZStack {
-                CameraPreviewView(previewLayer: controller.previewLayer)
-                    .allowsHitTesting(false)
+                if controller.showsPixelPreview {
+                    PixelBufferPreviewView(store: controller.pixelStore)
+                        .allowsHitTesting(false)
+                } else {
+                    CameraPreviewView(previewLayer: controller.previewLayer)
+                        .allowsHitTesting(false)
+                }
 
                 GestureOverlayView()
                     .allowsHitTesting(false)
@@ -55,6 +65,15 @@ struct ContentView: View {
                     if controller.hintVisible {
                         hintPill
                             .padding(.top, 24)
+                    }
+                    if controller.inputMode == .huskyLens,
+                       !controller.connectionStatus.isEmpty,
+                       controller.connectionStatus != "connack",
+                       controller.connectionStatus != "connected" {
+                        Text(controller.connectionStatus)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(.yellow.opacity(0.9))
+                            .padding(.top, 8)
                     }
                     Spacer()
                     HStack(alignment: .bottom) {
@@ -92,16 +111,29 @@ struct ContentView: View {
 
     private var footerPill: some View {
         HStack(spacing: 8) {
-            Picker("", selection: Binding(
-                get: { controller.selectedDeviceID },
-                set: { controller.selectDevice(id: $0) }
+            Picker("Source", selection: Binding(
+                get: { controller.inputMode },
+                set: { controller.setInputMode($0) }
             )) {
-                ForEach(controller.devices, id: \.uniqueID) { device in
-                    Text(device.localizedName).tag(device.uniqueID)
+                ForEach(InputSourceMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
                 }
             }
             .labelsHidden()
-            .frame(maxWidth: 220)
+            .frame(maxWidth: 260)
+
+            if controller.inputMode == .faceTimeVision {
+                Picker("", selection: Binding(
+                    get: { controller.selectedDeviceID },
+                    set: { controller.selectDevice(id: $0) }
+                )) {
+                    ForEach(controller.devices, id: \.uniqueID) { device in
+                        Text(device.localizedName).tag(device.uniqueID)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 200)
+            }
 
             Text("· M mirror · S scale (\(controller.scaleName.rawValue)) · D debug · P perf")
                 .font(.system(size: 11))
@@ -123,5 +155,3 @@ struct ContentView: View {
         }
     }
 }
-
-import AppKit

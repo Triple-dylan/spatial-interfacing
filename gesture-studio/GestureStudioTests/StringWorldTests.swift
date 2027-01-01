@@ -29,6 +29,26 @@ final class StringWorldTests: XCTestCase {
         })
     }
 
+    func testDiscardStringBelowMinLength() {
+        var world = StringWorld()
+        world.minStringLen = 80
+        _ = world.update(
+            tracks: [TestHands.track(id: 1, at: Vec2(400, 400), pinching: true, pinchStarted: true)],
+            nowMs: 0
+        )
+        _ = world.update(
+            tracks: [TestHands.track(id: 1, at: Vec2(430, 400), pinching: true)],
+            nowMs: 16
+        )
+        let events = world.update(
+            tracks: [TestHands.track(id: 1, at: Vec2(430, 400), pinchEnded: true)],
+            nowMs: 32
+        )
+        XCTAssertNil(world.draft)
+        XCTAssertTrue(world.strings.isEmpty)
+        XCTAssertFalse(events.contains { if case .stringCommitted = $0 { return true }; return false })
+    }
+
     func testGrabEndpointMoveAndDeleteViaTrash() {
         var world = StringWorld()
         world.strings = [HarpString(id: 3, a: Vec2(200, 200), b: Vec2(500, 200), freq: 440, noteName: "A4")]

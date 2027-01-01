@@ -49,14 +49,11 @@ public final class AVCaptureFrameSource: NSObject, FrameSource, @unchecked Senda
            let match = devices.first(where: { $0.uniqueID == saved }) {
             return match
         }
-        // Prefer Continuity Camera (e.g. "Papi Camera"), else built-in.
-        if let continuity = devices.first(where: { $0.deviceType == .continuityCamera }) {
-            return continuity
+        // Prefer the built-in FaceTime camera. Continuity / iPhone cameras are opt-in via the menu.
+        if let builtIn = devices.first(where: { $0.deviceType == .builtInWideAngleCamera }) {
+            return builtIn
         }
-        if let named = devices.first(where: { $0.localizedName.localizedCaseInsensitiveContains("papi") }) {
-            return named
-        }
-        return devices.first(where: { $0.deviceType == .builtInWideAngleCamera }) ?? devices.first
+        return devices.first(where: { $0.deviceType != .continuityCamera }) ?? devices.first
     }
 
     public func selectDevice(_ device: AVCaptureDevice) throws {

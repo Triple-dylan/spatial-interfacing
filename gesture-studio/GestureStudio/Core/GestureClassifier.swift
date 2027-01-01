@@ -104,18 +104,42 @@ public enum GestureClassifier {
     }
 }
 
-/// Per-track pinch fill that eases toward target in ~100 ms. Pinch commit itself is immediate.
+/// Per-track pinch with on/off hysteresis and N-frame engage (default 3).
+/// Grafted from air-strings / gesture-lab: ratio = tip dist / (wrist→middle MCP).
 public struct PinchTracker: Equatable, Sendable {
     public var pinching = false
     public var fill = 0.0
     public var fourFinger = false
+    /// Consecutive frames that must satisfy the on-threshold before engage.
+    public var engageFramesRequired: Int
+    public var pinchEngageCount = 0
+    public var fourEngageCount = 0
+
+    public init(engageFramesRequired: Int = 3) {
+        self.engageFramesRequired = max(1, engageFramesRequired)
+    }
 
     public mutating func update(rawJoints: [Vec2], dt: Double) -> (
         pinching: Bool, started: Bool, ended: Bool, fill: Double,
         fourFinger: Bool, fourStarted: Bool, fourEnded: Bool, spread: Double
     ) {
         let fourMax = GestureClassifier.fourFingerPairMax(joints: rawJoints)
-        let newFour = GestureClassifier.updateFourFinger(wasActive: fourFinger, pairMax: fourMax)
+        let fourRawOn = fourMax < PinchConstants.fourFingerOn
+        let fourRawOff = fourMax < PinchConstants.fourFingerOff
+        var newFour = fourFinger
+        if fourFinger {
+            if !fourRawOff {
+                newFour = false
+                fourEngageCount = 0
+            }
+        } else if fourRawOn {
+            fourEngageCount += 1
+            if fourEngageCount >= engageFramesRequired {
+                newFour = true
+            }
+        } else {
+            fourEngageCount = 0
+        }
         let fourStarted = newFour && !fourFinger
         let fourEnded = !newFour && fourFinger
         fourFinger = newFour
@@ -124,12 +148,28 @@ public struct PinchTracker: Equatable, Sendable {
         // Index+thumb only when not in four-finger cluster and other fingers clear.
         let ratio = GestureClassifier.pinchRatio(joints: rawJoints)
         let exclusive = GestureClassifier.isIndexThumbExclusive(joints: rawJoints)
-        var candidate = GestureClassifier.updatePinch(wasPinching: pinching, ratio: ratio)
-        if newFour {
+        let rawOn = ratio < PinchConstants.pinchOn
+        let rawHold = ratio < PinchConstants.pinchOff
+
+        var candidate = pinching
+        if pinching {
+            if !rawHold || newFour {
+                candidate = false
+                pinchEngageCount = 0
+            }
+        } else if newFour {
+            pinchEngageCount = 0
             candidate = false
-        } else if candidate && !pinching && !exclusive {
+        } else if rawOn && exclusive {
+            pinchEngageCount += 1
+            if pinchEngageCount >= engageFramesRequired {
+                candidate = true
+            }
+        } else {
+            pinchEngageCount = 0
             candidate = false
         }
+
         let started = candidate && !pinching
         let ended = !candidate && pinching
         pinching = candidate

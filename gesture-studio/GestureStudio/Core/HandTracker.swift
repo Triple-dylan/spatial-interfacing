@@ -36,6 +36,11 @@ public struct HandTracker {
         var candidates: [(cost: Double, ti: Int, oi: Int)] = []
         for (ti, track) in tracks.enumerated() {
             for (oi, obs) in observations.enumerated() {
+                // Prefer exact HuskyLens device-hand id when both sides have one.
+                if let tid = track.hand.deviceHandID, let oid = obs.deviceHandID, tid == oid {
+                    candidates.append((0, ti, oi))
+                    continue
+                }
                 let wristD = Geometry.dist(track.hand.wrist, obs.wrist)
                 let centD = Geometry.dist(track.hand.centroid, obs.centroid)
                 var cost = min(wristD, centD)

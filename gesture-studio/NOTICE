@@ -1,0 +1,63 @@
+Gesture Studio — third-party notices
+====================================
+
+This product grafts gesture ideas and constants from the following MIT-licensed
+projects. Thank you to their authors.
+
+air-harp
+  https://github.com/Mahdy0000/air-harp
+  Copyright (c) the air-harp contributors
+  License: MIT
+
+air-strings
+  https://github.com/itsaligadimi/air-strings
+  Copyright (c) the air-strings contributors
+  License: MIT
+  Ideas used: hand-size-normalized pinch ratio (thumb tip / index tip over
+  wrist→middle MCP), pinch on/off hysteresis, segment-crossing pluck detection,
+  minimum string length discard.
+
+Gesture-Lab
+  https://github.com/reyhanevaghar/Gesture-Lab
+  (also referenced as gesture-lab)
+  Copyright (c) the Gesture-Lab contributors
+  License: MIT
+  Ideas used: multi-finger / palm-scale pinch clustering for the four-finger
+  x-ray window create gesture.
+
+DFRobot HuskyLens V2 MQTT
+  https://github.com/DFRobot/DFRobot_HuskylensV2_MQTT
+  Copyright (c) DFRobot
+  License: MIT
+  Reference for Hand Recognition (algorithm 8) JSON shape and the `extended`
+  84-byte little-endian int16 keypoint packing (Result.cpp / MQTTProtocolV2.cpp).
+
+CocoaMQTT (optional alternative MQTT client; this tree ships a small MQTT 3.1.1
+subscriber instead to keep the macOS target dependency-free)
+  https://github.com/emqx/CocoaMQTT
+  License: MIT
+
+One Euro Filter
+  Casiez, Roussel, Vogel — “1 € Filter” (CHI 2012). Used per joint for smoothing.
+
+Karplus–Strong string synthesis is implemented in-tree for the pluck engine.
+
+The MIT License (for the referenced projects above)
+---------------------------------------------------
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

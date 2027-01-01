@@ -55,9 +55,12 @@ final class HandTrackerTests: XCTestCase {
         var tracker = HandTracker()
         let pinched = HandFixtures.pinchingHand(at: Vec2(400, 400), chirality: .right)
         let open = HandFixtures.openHand(at: Vec2(800, 400), chirality: .left)
+        // 3-frame engage before pinch commits.
         _ = tracker.update(observations: [pinched, open], sequence: 1, timestamp: 0, dt: 0.05)
+        _ = tracker.update(observations: [pinched, open], sequence: 2, timestamp: 0.05, dt: 0.05)
+        _ = tracker.update(observations: [pinched, open], sequence: 3, timestamp: 0.10, dt: 0.05)
         // Keep pinching on right, swap order.
-        let t2 = tracker.update(observations: [open, pinched], sequence: 2, timestamp: 0.05, dt: 0.05)
+        let t2 = tracker.update(observations: [open, pinched], sequence: 4, timestamp: 0.15, dt: 0.05)
         let right = t2.first(where: { $0.hand.chirality == .right })!
         XCTAssertTrue(right.pinching)
         let left = t2.first(where: { $0.hand.chirality == .left })!

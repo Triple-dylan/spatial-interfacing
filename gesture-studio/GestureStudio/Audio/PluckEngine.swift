@@ -3,6 +3,10 @@ import Foundation
 import QuartzCore
 
 /// AVAudioEngine wrapper around KarplusPolyEngine. Small IO buffer for low latency.
+///
+/// The AVAudioSourceNode render block runs on the CoreAudio IO thread. Building it
+/// from a MainActor-isolated context crashed; construct the node in a nonisolated
+/// static helper with an @Sendable render block.
 @MainActor
 public final class PluckEngine {
     private let engine = AVAudioEngine()
@@ -21,8 +25,21 @@ public final class PluckEngine {
     public func start() throws {
         guard !started else { return }
         let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)!
-        let poly = self.poly
-        let node = AVAudioSourceNode(format: format) { _, _, frameCount, audioBufferList -> OSStatus in
+        let node = Self.makeSourceNode(format: format, poly: poly)
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        engine.mainMixerNode.outputVolume = 1.0
+        try engine.start()
+        sourceNode = node
+        started = true
+    }
+
+    /// Build the source node off the MainActor inheritance path.
+    nonisolated private static func makeSourceNode(
+        format: AVAudioFormat,
+        poly: KarplusPolyEngine
+    ) -> AVAudioSourceNode {
+        AVAudioSourceNode(format: format) { _, _, frameCount, audioBufferList -> OSStatus in
             let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
             let samples = poly.render(frameCount: Int(frameCount))
             if let buf = abl.first?.mData?.assumingMemoryBound(to: Float.self) {
@@ -32,12 +49,6 @@ public final class PluckEngine {
             }
             return noErr
         }
-        engine.attach(node)
-        engine.connect(node, to: engine.mainMixerNode, format: format)
-        engine.mainMixerNode.outputVolume = 1.0
-        try engine.start()
-        sourceNode = node
-        started = true
     }
 
     public func pluck(frequency: Double, detectedAt: TimeInterval = CACurrentMediaTime()) {

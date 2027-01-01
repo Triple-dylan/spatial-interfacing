@@ -56,7 +56,10 @@ public final class StudioLogger: @unchecked Sendable {
     }
 
     public func maybeWritePerf(
+        keypointMsgsPerSec: Double,
         cameraFPS: Double,
+        frameTimingP50: Double,
+        frameTimingP95: Double,
         visionP50: Double,
         visionP95: Double,
         overlayFPS: Double,
@@ -67,8 +70,8 @@ public final class StudioLogger: @unchecked Sendable {
         lastPerfWrite = now
         let pluck = pluckLatencyMs.map { String(format: "%.1f", $0) } ?? "n/a"
         let line = String(
-            format: "%@ cam_fps=%.1f vision_ms p50=%.2f p95=%.2f overlay_fps=%.1f pluck_ms=%@\n",
-            isoNow(), cameraFPS, visionP50, visionP95, overlayFPS, pluck
+            format: "%@ kp_msgs_s=%.1f video_fps=%.1f frame_ms p50=%.2f p95=%.2f vision_ms p50=%.2f p95=%.2f overlay_fps=%.1f pluck_ms=%@\n",
+            isoNow(), keypointMsgsPerSec, cameraFPS, frameTimingP50, frameTimingP95, visionP50, visionP95, overlayFPS, pluck
         )
         queue.async {
             if let data = line.data(using: .utf8) {

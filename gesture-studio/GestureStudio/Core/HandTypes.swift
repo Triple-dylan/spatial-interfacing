@@ -46,18 +46,22 @@ public struct ObservedHand: Equatable, Sendable {
     public var rawJoints: [Vec2]        // unsmoothed — pinch commit + pluck
     public var chirality: HandChirality
     public var confidence: Double
+    /// Stable device-side hand id from HuskyLens when available.
+    public var deviceHandID: Int?
 
     public init(
         joints: [Vec2],
         rawJoints: [Vec2]? = nil,
         chirality: HandChirality = .unknown,
-        confidence: Double = 1.0
+        confidence: Double = 1.0,
+        deviceHandID: Int? = nil
     ) {
         precondition(joints.count == 21, "expected 21 joints")
         self.joints = joints
         self.rawJoints = rawJoints ?? joints
         self.chirality = chirality
         self.confidence = confidence
+        self.deviceHandID = deviceHandID
     }
 
     public func joint(_ index: JointIndex) -> Vec2 { joints[index.rawValue] }

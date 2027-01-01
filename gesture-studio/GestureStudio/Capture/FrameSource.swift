@@ -2,11 +2,11 @@ import AVFoundation
 import CoreVideo
 import Foundation
 
-/// Abstraction over live video so a HuskyLens 2 RTSP source can be plugged in later.
+/// Abstraction over live video (AVCapture fallback or HuskyLens ffmpeg RTSP).
 public protocol FrameSource: AnyObject {
     var isRunning: Bool { get }
     var deviceName: String { get }
-    /// Preview layer for zero-copy display when available (AVCapture). Nil for network stubs.
+    /// Preview layer for zero-copy display when available (AVCapture). Nil for network sources.
     var previewLayer: AVCaptureVideoPreviewLayer? { get }
     func start() throws
     func stop()
@@ -16,31 +16,6 @@ public protocol FrameSource: AnyObject {
 public protocol FrameSourceDelegate: AnyObject {
     func frameSource(_ source: FrameSource, didOutput sampleBuffer: CMSampleBuffer, orientation: CGImagePropertyOrientation)
     func frameSource(_ source: FrameSource, didFail error: Error)
-}
-
-/// Extension point for HuskyLens 2 Wi-Fi RTSP (`rtsp://<ip>:8554/live`).
-/// Not implemented yet — keeps the FrameSource seam obvious.
-public final class HuskyLensRTSPFrameSource: FrameSource {
-    public let url: URL
-    public private(set) var isRunning = false
-    public var deviceName: String { "HuskyLens 2 (RTSP stub)" }
-    public var previewLayer: AVCaptureVideoPreviewLayer? { nil }
-    public weak var delegate: FrameSourceDelegate?
-
-    public init(url: URL) {
-        self.url = url
-    }
-
-    public func start() throws {
-        // Intentionally unimplemented. Wire FFmpeg/VideoToolbox decode here later.
-        isRunning = true
-        throw FrameSourceError.notImplemented(
-            "HuskyLens RTSP source is a stub. Connect via FrameSource when ready: \(url.absoluteString)"
-        )
-    }
-
-    public func stop() { isRunning = false }
-    public func setMirrored(_ mirrored: Bool) { _ = mirrored }
 }
 
 public enum FrameSourceError: Error, LocalizedError {
@@ -55,4 +30,12 @@ public enum FrameSourceError: Error, LocalizedError {
         case .denied: return "Camera access is denied or restricted."
         }
     }
+}
+
+public enum InputSourceMode: String, CaseIterable, Identifiable, Sendable {
+    case huskyLens = "HuskyLens 2"
+    case faceTimeVision = "FaceTime + Vision (fallback)"
+    case replay = "JSONL Replay"
+
+    public var id: String { rawValue }
 }
