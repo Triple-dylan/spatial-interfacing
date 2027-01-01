@@ -9,6 +9,7 @@ two modes borrowed from two references:
 
 Input sources:
   --source husky   real HuskyLens 2 via USB-to-TTL adapter (default)
+  --source arduino real HuskyLens 2 via the Arduino UNO bridge
   --source mouse   mouse cursor + hold button = pinch (test the UI today)
 
 Examples:
@@ -68,8 +69,8 @@ class PluckSynth:
         self.sr = sample_rate
         self.cache = {}
 
-    def _render(self, freq, velocity):
-        key = (round(freq, 1), round(velocity, 1))
+    def _render(self, freq):
+        key = round(freq, 1)
         if key in self.cache:
             return self.cache[key]
         n = int(self.sr / freq)
@@ -77,25 +78,36 @@ class PluckSynth:
         total = int(self.sr * dur)
         buf = np.random.uniform(-1, 1, n).astype(np.float32)
         out = np.zeros(total, dtype=np.float32)
-        idx = 0
         decay = 0.996
-        for i in range(total):
-            out[i] = buf[idx]
-            nxt = buf[(idx + 1) % n]
-            buf[idx] = decay * 0.5 * (buf[idx] + nxt)
-            idx = (idx + 1) % n
+        # Compute one period at a time. The last sample of a period uses the
+        # newly updated first sample, matching the original sequential loop.
+        for start in range(0, total, n):
+            end = min(start + n, total)
+            out[start:end] = buf[:end - start]
+            nxt = np.empty_like(buf)
+            nxt[:-1] = buf[1:]
+            buf[:-1] = decay * 0.5 * (buf[:-1] + nxt[:-1])
+            buf[-1] = decay * 0.5 * (buf[-1] + buf[0])
         # gentle fade-out to avoid clicks
         fade = int(self.sr * 0.05)
         out[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
-        out *= 0.55 * velocity
+        out *= 0.55
         stereo = np.column_stack([out, out])
         sound = pygame.sndarray.make_sound((stereo * 32767).astype(np.int16))
         self.cache[key] = sound
         return sound
 
+    def precompute(self, frequencies):
+        for freq in frequencies:
+            self._render(freq)
+
     def pluck(self, freq, velocity=0.8):
         velocity = max(0.15, min(1.0, velocity))
-        self._render(freq, velocity).play()
+        sound = self._render(freq)
+        channel = pygame.mixer.find_channel(True)
+        if channel is not None:
+            channel.set_volume(velocity)
+            channel.play(sound)
 
 
 # --------------------------------------------------------------------------
@@ -129,68 +141,125 @@ class MouseSource:
         return pts, held
 
 
-class HuskySource:
-    """HuskyLens 2 hand keypoints via PyHuskyLens over UART (115200 baud)."""
+FINGER_JOINTS = ["wrist"] + [
+    finger + "_" + joint
+    for finger, joints in [
+        ("thumb", ["cmc", "mcp", "ip", "tip"]),
+        ("index_finger", ["mcp", "pip", "dip", "tip"]),
+        ("middle_finger", ["mcp", "pip", "dip", "tip"]),
+        ("ring_finger", ["mcp", "pip", "dip", "tip"]),
+        ("pinky_finger", ["mcp", "pip", "dip", "tip"]),
+    ]
+    for joint in joints
+]
 
-    def __init__(self, port, baud=115200, debug=False):
-        try:
-            from pyhuskylens import HuskyLens, ALGORITHM_HAND_RECOGNITION
-        except ImportError:
-            sys.exit("PyHuskyLens not installed. Run: pip install 'pyhuskylens[serial]'")
+
+class HuskySource:
+    """HuskyLens 2 hand keypoints over UART, directly or through an Arduino."""
+
+    def __init__(self, port, baud=115200, debug=False, driver="dfrobot", arduino=False):
         self.debug = debug
-        self.hl = HuskyLens(port, baud=baud)
-        if not self.hl.knock():
+        self.driver = driver
+        if driver == "pyhuskylens":
+            try:
+                from pyhuskylens import HuskyLens, ALGORITHM_HAND_RECOGNITION_V2
+            except ImportError as exc:
+                sys.exit("Could not import PyHuskyLens 2.3+: %s. Run: pip install -r requirements.txt" % exc)
+            try:
+                self.hl = HuskyLens(port, baud=baud, debug=debug)
+            except Exception as exc:
+                sys.exit("Could not open HuskyLens: %s" % exc)
+            algorithm = ALGORITHM_HAND_RECOGNITION_V2
+        else:
+            from husky_protocol import HuskyUART
+            self.hl = HuskyUART(port, baud=baud, debug=debug, arduino=arduino)
+            algorithm = 8
+        if arduino and driver == "pyhuskylens":
+            # PyHuskyLens detects the camera in its constructor. Retry detection
+            # after the UNO has finished its reset.
+            time.sleep(2.0)
+            self.hl._detect_version()
+        knocked = self.hl.knock()
+        if debug:
+            print("driver:", driver, "knock:", knocked)
+            if driver == "pyhuskylens":
+                print("detected HuskyLens version:", self.hl.version)
+        if not knocked:
             print("WARNING: HuskyLens knock failed — check wiring, protocol=UART, baud.")
-        self.hl.set_alg(ALGORITHM_HAND_RECOGNITION)
+        if driver == "pyhuskylens" and knocked and self.hl.version != 2:
+            sys.exit("Hand keypoints require a HuskyLens 2; detected version 1.")
+        switched = self.hl.set_alg(algorithm)
+        if debug:
+            print("hand recognition switch:", switched)
+        if not switched:
+            print("WARNING: hand recognition switch not confirmed. Select Hand Recognition on the camera.")
         self._last_print = 0.0
+
+    def close(self):
+        close = getattr(self.hl, "close", None)
+        if close is not None:
+            close()
+        else:
+            uart = getattr(self.hl, "uart", None)
+            if uart is not None and hasattr(uart, "close"):
+                uart.close()
 
     @staticmethod
     def _keypoints(hand):
-        """Pull 21 (x, y) points out of a PyHuskyLens Hand, defensively."""
+        """Read coordinate pairs or PyHuskyLens 2.3 Hand named attributes."""
         kps = getattr(hand, "keypoints", None)
-        if kps and len(kps) >= 21:
-            pts = []
+        pts = []
+        if kps is not None and len(kps) > 0:
+            if len(kps) < 21:
+                return None
             for kp in kps[:21]:
                 if hasattr(kp, "x") and hasattr(kp, "y"):
                     pts.append((float(kp.x), float(kp.y)))
                 else:
                     pts.append((float(kp[0]), float(kp[1])))
-            return pts
-        # Named-attribute fallback (wrist_x, thumb_tip_x, ...)
-        names = [
-            "wrist", "thumb_cmc", "thumb_mcp", "thumb_ip", "thumb_tip",
-            "index_mcp", "index_pip", "index_dip", "index_tip",
-            "middle_mcp", "middle_pip", "middle_dip", "middle_tip",
-            "ring_mcp", "ring_pip", "ring_dip", "ring_tip",
-            "pinky_mcp", "pinky_pip", "pinky_dip", "pinky_tip",
-        ]
-        pts = []
-        for name in names:
-            x = getattr(hand, f"{name}_x", None)
-            y = getattr(hand, f"{name}_y", None)
-            if x is None or y is None:
-                return None
-            pts.append((float(x), float(y)))
+        else:
+            for name in FINGER_JOINTS:
+                x = getattr(hand, f"{name}_x", None)
+                y = getattr(hand, f"{name}_y", None)
+                if x is None or y is None:
+                    return None
+                pts.append((float(x), float(y)))
+        if not all(math.isfinite(x) and math.isfinite(y) for x, y in pts):
+            return None
         return pts
 
     def poll(self):
+        trace = self.debug and time.time() - self._last_print > 0.5
+        if trace:
+            self._last_print = time.time()
         try:
-            hands = self.hl.get_hands()
+            if self.driver == "dfrobot":
+                hands = self.hl.get_hands(trace=trace)
+            else:
+                hands = self.hl.get_hands()
         except Exception as exc:  # keep the UI alive on serial hiccups
-            if self.debug:
+            if trace:
                 print("get_hands error:", exc)
             return None, False
         if not hands:
+            if trace:
+                print("no hands received")
             return None, False
         hand = hands[0]
-        if self.debug and time.time() - self._last_print > 0.5:
-            self._last_print = time.time()
+        try:
+            pts = self._keypoints(hand)
+        except (TypeError, ValueError, IndexError) as exc:
+            if trace:
+                print("keypoint error:", exc)
+            pts = None
+        if trace:
             print("hand:", hand)
             print("attrs:", [a for a in dir(hand) if not a.startswith("_")])
-        pts = self._keypoints(hand)
+            if pts is None:
+                print("Could not extract 21 keypoints; see attrs above.")
+            else:
+                print("camera keypoints:", [(round(x), round(y)) for x, y in pts])
         if pts is None:
-            if self.debug:
-                print("Could not extract keypoints; see attrs above.")
             return None, False
         return [cam_to_win(x, y) for x, y in pts], None  # pinch computed by app
 
@@ -209,6 +278,7 @@ class App:
         self.big = pygame.font.SysFont("menlo,monospace", 30, bold=True)
         self.source = source
         self.synth = PluckSynth()
+        self.synth.precompute(SCALE)
         self.mode = "harp"
         self.keypoints = None          # smoothed
         self.prev_tip = None
@@ -260,6 +330,16 @@ class App:
         step = (WIN_W - 2 * margin) / (STRING_COUNT - 1)
         return [margin + i * step for i in range(STRING_COUNT)]
 
+    @staticmethod
+    def crosses_string(prev, tip, sx):
+        x0, y0 = prev
+        x1, y1 = tip
+        # Trigger on arrival, not again while resting on or leaving the string.
+        if not ((x0 < sx <= x1) or (x1 <= sx < x0)):
+            return False
+        y = y0 + (y1 - y0) * (sx - x0) / (x1 - x0)
+        return 120 < y < WIN_H - 120
+
     def update_harp(self):
         if not self.keypoints:
             return
@@ -267,9 +347,7 @@ class App:
         if self.prev_tip and self.pinch:
             speed = math.dist(tip, self.prev_tip)
             for i, sx in enumerate(self.string_xs()):
-                crossed = (self.prev_tip[0] - sx) * (tip[0] - sx) <= 0 \
-                    and abs(tip[0] - sx) < 60
-                if crossed and 120 < tip[1] < WIN_H - 120:
+                if self.crosses_string(self.prev_tip, tip, sx):
                     self.synth.pluck(SCALE[i], 0.35 + speed / 45.0)
                     self.string_flash[i] = 1.0
                     self.last_note = NOTE_NAMES[i]
@@ -371,12 +449,19 @@ class App:
                 elif event.type == pygame.KEYDOWN:
                     if event.key in (pygame.K_q, pygame.K_ESCAPE):
                         running = False
-                    elif event.key == pygame.K_1:
-                        self.mode = "harp"
-                    elif event.key == pygame.K_2:
-                        self.mode = "hud"
+                    elif event.key in (pygame.K_1, pygame.K_2):
+                        new_mode = "harp" if event.key == pygame.K_1 else "hud"
+                        if new_mode != self.mode:
+                            self.mode = new_mode
+                            self.dragging = False
+                            self.prev_tip = None
                     elif event.key == pygame.K_m:
                         MIRROR = not MIRROR
+                        if not isinstance(self.source, MouseSource):
+                            if self.keypoints:
+                                self.keypoints = [(WIN_W - x, y) for x, y in self.keypoints]
+                            self.prev_tip = None
+                            self.dragging = False
             self.update_hand()
             if self.mode == "harp":
                 self.update_harp()
@@ -392,14 +477,19 @@ class App:
             self.draw_chrome()
             pygame.display.flip()
             self.clock.tick(60)
+        close = getattr(self.source, "close", None)
+        if close is not None:
+            close()
         pygame.quit()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", choices=["husky", "mouse"], default="husky")
+    parser.add_argument("--source", choices=["husky", "arduino", "mouse"], default="husky")
     parser.add_argument("--port", help="serial port, e.g. /dev/tty.usbserial-XXXX")
     parser.add_argument("--baud", type=int, default=115200)
+    parser.add_argument("--driver", choices=["dfrobot", "pyhuskylens"], default="dfrobot",
+                        help="dfrobot supports current and older protocols; pyhuskylens uses that library")
     parser.add_argument("--debug", action="store_true",
                         help="print raw hand objects (protocol discovery)")
     args = parser.parse_args()
@@ -409,7 +499,8 @@ def main():
     else:
         if not args.port:
             sys.exit("Husky source needs --port. Find it with: ls /dev/tty.*")
-        source = HuskySource(args.port, baud=args.baud, debug=args.debug)
+        source = HuskySource(args.port, baud=args.baud, debug=args.debug,
+                            driver=args.driver, arduino=args.source == "arduino")
     App(source).run()
 
 
