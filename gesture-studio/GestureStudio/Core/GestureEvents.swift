@@ -15,6 +15,8 @@ public enum GestureEvent: Equatable, Sendable {
     case windowDeleted(id: Int)
     case grabStart(kind: GrabKind, id: Int, trackID: Int)
     case grabRelease(kind: GrabKind, id: Int, trackID: Int)
+    case toolSelected(BoardTool)
+    case boardCleared
 }
 
 public enum TipKind: String, Sendable, Equatable {
@@ -62,6 +64,8 @@ public struct GestureEventCollector {
         case let .windowDeleted(id): return "windowDeleted:\(id)"
         case let .grabStart(kind, id, tid): return "grabStart:\(kind.rawValue):\(id):\(tid)"
         case let .grabRelease(kind, id, tid): return "grabRelease:\(kind.rawValue):\(id):\(tid)"
+        case let .toolSelected(tool): return "tool:\(tool.rawValue)"
+        case .boardCleared: return "boardCleared"
         }
     }
 }

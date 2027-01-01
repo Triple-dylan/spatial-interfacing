@@ -87,10 +87,12 @@ struct ContentView: View {
                 GestureOverlayView()
                     .allowsHitTesting(false)
 
+                BoardControlsView()
+
                 VStack {
                     if controller.hintVisible {
                         hintPill
-                            .padding(.top, 24)
+                            .padding(.top, 76)
                     }
                     if let fatal = controller.fatalInputError {
                         Text(fatal)
@@ -134,7 +136,9 @@ struct ContentView: View {
     }
 
     private var hintPill: some View {
-        Text("pinch index + thumb, stretch, release to make a string · pinch four fingers and spread for an X-ray window")
+        Text(controller.tool == .strings
+             ? "Strings: pinch, stretch and let go to make a string · strum with open fingers · hold a fingertip on a button to press it"
+             : "X-ray box: pinch, drag out a box and let go · pinch inside a box to move it · hold a fingertip on ✕ to delete")
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(.white.opacity(0.92))
             .padding(.horizontal, 14)
@@ -170,7 +174,7 @@ struct ContentView: View {
                 .frame(maxWidth: 200)
             }
 
-            Text("· M mirror · S scale (\(controller.scaleName.rawValue)) · D debug · P perf")
+            Text("· 1 strings · 2 x-ray · C clear · M mirror · S scale (\(controller.scaleName.rawValue)) · D debug · P perf")
                 .font(.system(size: 11))
                 .foregroundStyle(.white.opacity(0.85))
         }
@@ -187,6 +191,9 @@ struct ContentView: View {
         case "s": controller.cycleScale()
         case "d": controller.showDebugJoints.toggle()
         case "p": controller.showPerf.toggle()
+        case "1": controller.selectTool(.strings)
+        case "2": controller.selectTool(.xray)
+        case "c": controller.clearBoard()
         default: break
         }
     }

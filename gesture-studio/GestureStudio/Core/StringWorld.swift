@@ -191,6 +191,28 @@ public struct StringWorld {
         return collector.events
     }
 
+    /// Remove one string. Returns true if it existed.
+    @discardableResult
+    public mutating func deleteString(id: Int) -> Bool {
+        guard let idx = strings.firstIndex(where: { $0.id == id }) else { return false }
+        strings.remove(at: idx)
+        if edit?.stringID == id {
+            edit = nil
+            trashHot = false
+        }
+        return true
+    }
+
+    /// Remove every string and any string being drawn.
+    public mutating func clear() {
+        strings.removeAll()
+        draft = nil
+        edit = nil
+        trashHot = false
+        liveNote = ""
+        pluckDebounce.reset()
+    }
+
     private mutating func beginEdit(stringID: Int, mode: StringEdit.Mode, track: HandTrack, at p: Vec2) {
         guard let s = strings.first(where: { $0.id == stringID }) else { return }
         var offsetA = Vec2.zero
