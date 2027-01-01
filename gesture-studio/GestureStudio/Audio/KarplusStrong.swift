@@ -28,8 +28,13 @@ struct KarplusLine {
         allpassCoeff = (1.0 - frac) / (1.0 + frac)
         allpassState = 0
         filterState = 0
-        // Loop gain so the note falls 60 dB in `decaySeconds`.
-        loopGain = pow(10.0, -3.0 / (max(frequency, 20) * max(decaySeconds, 0.1)))
+        // Loop gain so the note falls 60 dB in `decaySeconds`, making up for what the
+        // loop filter itself takes off the fundamental each pass.
+        let w = 2 * Double.pi * max(frequency, 20) / sampleRate
+        let filterGain = sqrt((1 - damping) * (1 - damping) + damping * damping
+            + 2 * damping * (1 - damping) * cos(w))
+        let target = pow(10.0, -3.0 / (max(frequency, 20) * max(decaySeconds, 0.1)))
+        loopGain = min(0.9999, target / max(filterGain, 1e-6))
         for i in delay.indices { delay[i] = 0 }
     }
 
@@ -80,7 +85,7 @@ public final class KarplusVoice {
 
     /// Seconds for a note to fall 60 dB: low notes ring longer, like a harp.
     public static func decaySeconds(for frequency: Double) -> Double {
-        Geometry.clamp(5.0 - 0.0035 * frequency, 1.6, 4.6)
+        Geometry.clamp(6.0 - 0.004 * frequency, 2.2, 5.5)
     }
 
     /// Trigger a new note. `velocity` 0...1 (harder = brighter); `amplitude` is the level.

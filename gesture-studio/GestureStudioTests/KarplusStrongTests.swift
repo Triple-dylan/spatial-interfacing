@@ -76,8 +76,10 @@ final class HarpToneTests: XCTestCase {
         let low = KarplusVoice(sampleRate: 48_000)
         low.pluck(frequency: 196, amplitude: 0.8, velocity: 0.7)
         let samples = low.renderExclusive(frameCount: 48_000 * 2)
-        // Still clearly audible after 1.5 s, like a harp string.
-        XCTAssertGreaterThan(rms(samples[72_000..<96_000]), 0.01)
+        // Still clearly audible 1.5 s later: within 30 dB of the start, like a harp string.
+        let early = rms(samples[2_400..<7_200])
+        let late = rms(samples[72_000..<96_000])
+        XCTAssertGreaterThan(late, early * 0.0316, "early \(early) late \(late)")
     }
 
     func testHarderPluckIsBrighter() {
