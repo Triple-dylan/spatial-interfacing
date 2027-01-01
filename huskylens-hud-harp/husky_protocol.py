@@ -107,7 +107,7 @@ class HuskyUART:
 
     def knock(self):
         # Try the current DFRobot handshake, then the older empty handshake.
-        for header_size in (14, 14, 10):
+        for header_size in (14, 10):
             self.header_size = header_size
             data = bytes([1]) + bytes(13) if header_size == 14 else b""
             try:
@@ -154,17 +154,18 @@ class HuskyUART:
             self.header_size = len(info)
             total = struct.unpack_from("<h", info, 2)[0]
             blocks = struct.unpack_from("<h", info, 6)[0]
-            if total < 0 or blocks < 0 or total > 30:
+            if total < 0 or blocks < 0 or total > 30 or blocks > 30:
                 raise ValueError("Invalid HuskyLens result count")
             hands = []
             for _ in range(total):
                 cmd, algo, data = self._read(0.3)
-                if cmd == 0x1C and (algo in (0, 8)):
-                    if self.header_size == 14 and len(data) > 1 and data[1] != 8:
-                        continue
-                    hand = parse_hand(data, self.header_size)
-                    if hand is not None:
-                        hands.append(hand)
+                if cmd != 0x1C or algo not in (0, 8):
+                    continue
+                if self.header_size == 14 and len(data) > 1 and data[1] != 8:
+                    continue
+                hand = parse_hand(data, self.header_size)
+                if hand is not None and len(hands) < blocks:
+                    hands.append(hand)
             return hands
         finally:
             self._trace = self.debug

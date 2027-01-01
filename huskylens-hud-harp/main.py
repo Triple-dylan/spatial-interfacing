@@ -14,8 +14,8 @@ Input sources:
 
 Examples:
   python3 main.py --source mouse
-  python3 main.py --source husky --port /dev/tty.usbserial-XXXX
-  python3 main.py --source husky --port /dev/tty.usbserial-XXXX --debug
+  python3 main.py --source husky --port /dev/cu.usbserial-XXXX
+  python3 main.py --source husky --port /dev/cu.usbserial-XXXX --debug
 
 Keys: 1 = Harp, 2 = HUD, M = mirror toggle, Q/Esc = quit.
 """
@@ -486,7 +486,7 @@ class App:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", choices=["husky", "arduino", "mouse"], default="husky")
-    parser.add_argument("--port", help="serial port, e.g. /dev/tty.usbserial-XXXX")
+    parser.add_argument("--port", help="serial port, e.g. /dev/cu.usbserial-XXXX")
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--driver", choices=["dfrobot", "pyhuskylens"], default="dfrobot",
                         help="dfrobot supports current and older protocols; pyhuskylens uses that library")
@@ -498,7 +498,7 @@ def main():
         source = MouseSource()
     else:
         if not args.port:
-            sys.exit("Husky source needs --port. Find it with: ls /dev/tty.*")
+            sys.exit("Husky source needs --port. Find it with: ls /dev/cu.*")
         source = HuskySource(args.port, baud=args.baud, debug=args.debug,
                             driver=args.driver, arduino=args.source == "arduino")
     App(source).run()

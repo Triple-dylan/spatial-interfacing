@@ -5,12 +5,47 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 
 import struct
 import threading
+import time
 import pty
 
 import pytest
 import pygame
 import main
-from husky_protocol import packet, parse_hand
+from husky_protocol import HuskyUART, packet, parse_hand
+
+
+class FakeUART:
+    """Minimal serial stand-in fed by hand-written response bytes."""
+
+    def __init__(self, data=b""):
+        self._buf = bytearray(data)
+        self.in_waiting = 0
+
+    def write(self, data):
+        return len(data)
+
+    def reset_input_buffer(self):
+        pass
+
+    def close(self):
+        pass
+
+    def read(self, size=1):
+        if not self._buf:
+            time.sleep(0.01)
+            return b""
+        out = bytes(self._buf[:size])
+        del self._buf[:size]
+        return out
+
+
+def make_protocol_driver(response=b""):
+    driver = object.__new__(HuskyUART)
+    driver.debug = False
+    driver.header_size = 14
+    driver._trace = False
+    driver.uart = FakeUART(response)
+    return driver
 
 
 def make_hand(x=600, y=400, ratio=0.1):
@@ -162,6 +197,28 @@ def test_pyhuskylens_named_attributes():
     assert main.HuskySource._keypoints(hand) == [(100 + i, 200 + i) for i in range(21)]
     incomplete = Hand(320, 240, 100, 200, 0, 90, "", "", coords[:4])
     assert main.HuskySource._keypoints(incomplete) is None
+
+
+def test_protocol_bad_checksum():
+    # 55 aa | cmd=1a algo=00 len=02 | payload 00 00 | wrong checksum ff
+    frame = bytes([0x55, 0xAA, 0x1A, 0x00, 0x02, 0x00, 0x00, 0xFF])
+    driver = make_protocol_driver(frame)
+    with pytest.raises(ValueError, match="checksum"):
+        driver._read(timeout=0.2)
+
+
+def test_protocol_truncated_frame():
+    # Declares 10 payload bytes but only three follow before the stream ends.
+    frame = bytes([0x55, 0xAA, 0x1B, 0x08, 0x0A, 0x00, 0x00, 0x01])
+    driver = make_protocol_driver(frame)
+    with pytest.raises(TimeoutError):
+        driver._read(timeout=0.15)
+
+
+def test_protocol_read_timeout():
+    driver = make_protocol_driver(b"")
+    with pytest.raises(TimeoutError):
+        driver._read(timeout=0.12)
 
 
 @pytest.mark.parametrize("header,driver", [(14, "dfrobot"), (10, "dfrobot"), (10, "pyhuskylens")])

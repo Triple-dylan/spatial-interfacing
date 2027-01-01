@@ -62,11 +62,13 @@ so the divider is a conservative choice. The green wire goes directly to D1.
 7. Run:
 
 ```bash
-ls /dev/tty.*
-python main.py --source arduino --port /dev/tty.usbmodemXXXX --debug
+ls /dev/cu.*
+python main.py --source arduino --port /dev/cu.usbmodemXXXX --debug
 ```
 
-Some clones appear as `/dev/tty.usbserial-...` or `/dev/tty.wchusbserial-...`.
+On macOS use `/dev/cu.*` (not `/dev/tty.*`, which can hang on USB serial).
+Some clones appear as `/dev/cu.usbserial-...` or `/dev/cu.wchusbserial-*`
+(CH340 boards often use the latter).
 The app waits two seconds for the UNO to restart after opening the port.
 
 Disconnect the green and blue wires before uploading any other sketch.

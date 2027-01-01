@@ -40,11 +40,13 @@ A dedicated USB-to-TTL adapter is simpler. Use a 3.3 V TTL adapter, not RS232:
 | Black GND | GND |
 | Red VCC | Leave unplugged; power the camera from USB-C |
 
-Find the port and start the app:
+Find the port and start the app. On macOS use `/dev/cu.*` (not `/dev/tty.*`,
+which can hang on USB serial). CH340 clone boards often show up as
+`/dev/cu.wchusbserial-*`:
 
 ```bash
-ls /dev/tty.*
-python main.py --source husky --port /dev/tty.usbserial-XXXX --debug
+ls /dev/cu.*
+python main.py --source husky --port /dev/cu.usbserial-XXXX --debug
 ```
 
 For the Arduino sketch, use `--source arduino`, which also waits two seconds
@@ -65,7 +67,7 @@ That library uses `ALGORITHM_HAND_RECOGNITION_V2` (8) and `get_hands()`,
 and each `Hand` stores separate attributes such as `wrist_x`, `thumb_tip_x`
 and `index_finger_tip_y`. It has no `keypoints` list.
 
-With default `--debug`, look for:
+With `--debug` enabled, look for:
 
 1. Initial `tx:` and `rx:` lines, then `driver: dfrobot knock: True` and
    `hand recognition switch: True`. The response to a handshake or switch
