@@ -8,9 +8,9 @@ two modes borrowed from two references:
   * HUD   — pinch-drag window with an Xray hand-skeleton inside (Eli Utley reel)
 
 Input sources:
-  --source husky   real HuskyLens 2 via USB-to-TTL adapter (default)
+  --source husky   real HuskyLens 2 via USB-to-TTL adapter (default with --port)
   --source arduino real HuskyLens 2 via the Arduino UNO bridge
-  --source mouse   mouse cursor + hold button = pinch (test the UI today)
+  --source mouse   mouse cursor + hold button = pinch (default without --port)
 
 Examples:
   python3 main.py --source mouse
@@ -64,6 +64,28 @@ DIM = (110, 125, 155)
 # --------------------------------------------------------------------------
 # Audio: Karplus-Strong plucked string
 # --------------------------------------------------------------------------
+def init_audio():
+    """Open the sound device. Return False (run silent) if it can't be opened."""
+    try:
+        # allowedchanges=0: SDL converts to the device's format, so the stereo
+        # 16-bit arrays built below always match the mixer.
+        pygame.mixer.init(frequency=44100, size=-16, channels=2, buffer=512,
+                          allowedchanges=0)
+    except (pygame.error, TypeError) as exc:
+        try:
+            pygame.mixer.init(frequency=44100, size=-16, channels=2, buffer=512)
+        except pygame.error:
+            print("WARNING: no sound device (%s). Running without sound." % exc)
+            return False
+    freq, size, channels = pygame.mixer.get_init()
+    if size != -16 or channels != 2:
+        print("WARNING: sound device format %s not supported. Running without sound."
+              % ((freq, size, channels),))
+        pygame.mixer.quit()
+        return False
+    return True
+
+
 class PluckSynth:
     def __init__(self, sample_rate=44100):
         self.sr = sample_rate
@@ -270,15 +292,16 @@ class HuskySource:
 class App:
     def __init__(self, source):
         pygame.init()
-        pygame.mixer.init(frequency=44100, size=-16, channels=2, buffer=512)
+        self.audio = init_audio()
         self.screen = pygame.display.set_mode((WIN_W, WIN_H))
         pygame.display.set_caption("HuskyLens HUD Harp — discovery build")
         self.clock = pygame.time.Clock()
         self.font = pygame.font.SysFont("menlo,monospace", 20)
         self.big = pygame.font.SysFont("menlo,monospace", 30, bold=True)
         self.source = source
-        self.synth = PluckSynth()
-        self.synth.precompute(SCALE)
+        self.synth = PluckSynth() if self.audio else None
+        if self.synth is not None:
+            self.synth.precompute(SCALE)
         self.mode = "harp"
         self.keypoints = None          # smoothed
         self.prev_tip = None
@@ -348,7 +371,8 @@ class App:
             speed = math.dist(tip, self.prev_tip)
             for i, sx in enumerate(self.string_xs()):
                 if self.crosses_string(self.prev_tip, tip, sx):
-                    self.synth.pluck(SCALE[i], 0.35 + speed / 45.0)
+                    if self.synth is not None:
+                        self.synth.pluck(SCALE[i], 0.35 + speed / 45.0)
                     self.string_flash[i] = 1.0
                     self.last_note = NOTE_NAMES[i]
         self.prev_tip = tip
@@ -485,7 +509,8 @@ class App:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", choices=["husky", "arduino", "mouse"], default="husky")
+    parser.add_argument("--source", choices=["husky", "arduino", "mouse"], default=None,
+                        help="default: husky if --port is given, otherwise mouse")
     parser.add_argument("--port", help="serial port, e.g. /dev/cu.usbserial-XXXX")
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--driver", choices=["dfrobot", "pyhuskylens"], default="dfrobot",
@@ -494,6 +519,11 @@ def main():
                         help="print raw hand objects (protocol discovery)")
     args = parser.parse_args()
 
+    if args.source is None:
+        args.source = "husky" if args.port else "mouse"
+        if args.source == "mouse":
+            print("No --port given, starting in mouse mode. For the camera, run:")
+            print("  python main.py --source husky --port /dev/cu.usbserial-XXXX")
     if args.source == "mouse":
         source = MouseSource()
     else:
