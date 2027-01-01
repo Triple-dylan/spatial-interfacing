@@ -27,7 +27,8 @@ final class FFmpegChildLifecycleTests: XCTestCase {
     }
 
     func testSingleChildStartsTwiceAndCleanTeardownLeavesNoOrphan() throws {
-        let source = try makeSource()
+        // Hang after frames must not trip the 0.8s stall watch used by the stall test.
+        let source = try makeSource(stallTimeout: 30)
         try source.start()
 
         let pid1 = waitForChildPID(source: source, timeout: 2)
@@ -124,7 +125,8 @@ final class FFmpegChildLifecycleTests: XCTestCase {
     }
 
     func testSIGKILLFallbackWhenChildIgnoresSIGTERM() throws {
-        let source = try makeSource(frames: 1, stderrBytes: 0, ignoreTerm: true)
+        // Read-loop poll timeout equals stallTimeout; keep it well above this test's runtime.
+        let source = try makeSource(frames: 1, stderrBytes: 0, ignoreTerm: true, stallTimeout: 30)
         try source.start()
         let pid = waitForChildPID(source: source, timeout: 2)
         XCTAssertNotNil(pid)
@@ -159,7 +161,8 @@ final class FFmpegChildLifecycleTests: XCTestCase {
         frames: Int = 2,
         stderrBytes: Int = 70000,
         ignoreTerm: Bool = false,
-        stallAfter: Int = 0
+        stallAfter: Int = 0,
+        stallTimeout: TimeInterval = 0.8
     ) throws -> FFmpegRTSPVideoSource {
         let path = try installFakeWrapper(
             frames: frames,
@@ -171,7 +174,7 @@ final class FFmpegChildLifecycleTests: XCTestCase {
             url: URL(string: "rtsp://192.168.88.1:8554/live")!,
             ffmpegPath: path,
             childRecordURL: recordURL,
-            stallTimeout: 0.8,
+            stallTimeout: stallTimeout,
             killGraceSeconds: 0.4,
             maxReconnectFailures: maxReconnectFailures
         )
