@@ -95,7 +95,9 @@ final class MQTTClientIntegrationTests: XCTestCase {
 
 // MARK: - Fake broker
 
-private final class FakeMQTTBroker {
+/// Network.framework callbacks are `@Sendable` under Swift 6. The broker's state
+/// is written on its own serial queue and read by the test only after waiting.
+private final class FakeMQTTBroker: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "com.dylandahl.gesturestudio.fake-mqtt-broker")
     private(set) var acceptedConnection = false
