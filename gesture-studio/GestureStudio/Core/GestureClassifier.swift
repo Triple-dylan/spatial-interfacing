@@ -112,11 +112,16 @@ public struct PinchTracker: Equatable, Sendable {
     public var fourFinger = false
     /// Consecutive frames that must satisfy the on-threshold before engage.
     public var engageFramesRequired: Int
+    /// Consecutive frames past the off-threshold before a pinch lets go, so
+    /// one noisy frame doesn't drop what you're holding.
+    public var releaseFramesRequired: Int
     public var pinchEngageCount = 0
+    public var pinchReleaseCount = 0
     public var fourEngageCount = 0
 
-    public init(engageFramesRequired: Int = 3) {
+    public init(engageFramesRequired: Int = 3, releaseFramesRequired: Int = 3) {
         self.engageFramesRequired = max(1, engageFramesRequired)
+        self.releaseFramesRequired = max(1, releaseFramesRequired)
     }
 
     public mutating func update(rawJoints: [Vec2], dt: Double) -> (
@@ -153,9 +158,19 @@ public struct PinchTracker: Equatable, Sendable {
 
         var candidate = pinching
         if pinching {
-            if !rawHold || newFour {
+            if newFour {
                 candidate = false
                 pinchEngageCount = 0
+                pinchReleaseCount = 0
+            } else if !rawHold {
+                pinchReleaseCount += 1
+                if pinchReleaseCount >= releaseFramesRequired {
+                    candidate = false
+                    pinchEngageCount = 0
+                    pinchReleaseCount = 0
+                }
+            } else {
+                pinchReleaseCount = 0
             }
         } else if newFour {
             pinchEngageCount = 0

@@ -9,8 +9,12 @@ public struct HandTracker {
 
     private var pinchState: [Int: PinchTracker] = [:]
     private var smoothers: [Int: PointSmoother] = [:]
+    /// Per-track hand velocity (points per second) for coasting through dropouts.
+    private var velocities: [Int: Vec2] = [:]
 
-    public init(matchGate: Double = 180, holdMs: Double = 150) {
+    /// Keep a hand alive this long after the tracker loses it, coasting on its
+    /// last motion, so a dropped frame or two doesn't end a grab or a string.
+    public init(matchGate: Double = 200, holdMs: Double = 350) {
         self.matchGate = matchGate
         self.holdMs = holdMs
     }
@@ -20,6 +24,7 @@ public struct HandTracker {
         nextID = 1
         pinchState = [:]
         smoothers = [:]
+        velocities = [:]
     }
 
     /// Update with newly observed hands (view coordinates). `dt` in seconds.
@@ -70,11 +75,18 @@ public struct HandTracker {
         for (ti, var track) in tracks.enumerated() {
             if let oi = assignment[ti] {
                 let obs = observations[oi]
-                applyObservation(&track, obs: obs, sequence: sequence, dt: dt)
+                applyObservation(&track, obs: obs, sequence: sequence, timestamp: timestamp, dt: dt)
                 track.missingMs = 0
                 nextTracks.append(track)
             } else {
                 track.missingMs += dtMs
+                // Coast: keep moving the way the hand was moving, slowing down.
+                if let v = velocities[track.id] {
+                    let decay = max(0, 1 - track.missingMs / holdMs)
+                    let step = v * (dt * decay)
+                    track.hand.joints = track.hand.joints.map { $0 + step }
+                    track.hand.rawJoints = track.hand.rawJoints.map { $0 + step }
+                }
                 // Clear edge flags while held; keep pinch/grab state.
                 track.pinchStarted = false
                 track.pinchEnded = false
@@ -85,6 +97,7 @@ public struct HandTracker {
                 } else {
                     pinchState[track.id] = nil
                     smoothers[track.id] = nil
+                    velocities[track.id] = nil
                 }
             }
         }
@@ -95,7 +108,7 @@ public struct HandTracker {
             pinchState[id] = PinchTracker()
             smoothers[id] = PointSmoother()
             var track = HandTrack(id: id, hand: obs, lastSeenSequence: sequence)
-            applyObservation(&track, obs: obs, sequence: sequence, dt: dt)
+            applyObservation(&track, obs: obs, sequence: sequence, timestamp: timestamp, dt: dt)
             nextTracks.append(track)
         }
 
@@ -107,12 +120,22 @@ public struct HandTracker {
         _ track: inout HandTrack,
         obs: ObservedHand,
         sequence: UInt64,
+        timestamp: TimeInterval,
         dt: Double
     ) {
         let smoother = smoothers[track.id] ?? PointSmoother()
         smoothers[track.id] = smoother
-        let t = Double(sequence) * max(dt, 1.0 / 60.0)
-        let smoothed = smoother.smooth(obs.rawJoints, t: t)
+        // The filter needs real, steadily increasing time. (It used to get
+        // sequence × this frame's dt, which jumps backward whenever frame
+        // timing varies and made the smoothing freeze or lurch.)
+        let smoothed = smoother.smooth(obs.rawJoints, t: timestamp)
+
+        if track.lastSeenSequence != sequence, dt > 0 {
+            let moved = obs.centroid - track.hand.centroid
+            let v = moved * (1 / max(dt, 1.0 / 120.0))
+            let old = velocities[track.id] ?? v
+            velocities[track.id] = old * 0.5 + v * 0.5
+        }
 
         track.prevIndexTip = track.hand.rawJoint(.indexTip)
         track.prevMiddleTip = track.hand.rawJoint(.middleTip)

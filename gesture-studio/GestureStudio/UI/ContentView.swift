@@ -13,7 +13,7 @@ struct ContentView: View {
                 blockedBody
             } else {
                 switch controller.inputMode {
-                case .huskyLens, .replay, .devFile:
+                case .huskyLensVision, .huskyLens, .replay, .devFile:
                     studioBody
                 case .faceTimeVision:
                     switch controller.cameraAccess {
@@ -101,7 +101,8 @@ struct ContentView: View {
                             .padding(.horizontal, 16)
                             .padding(.top, 12)
                             .multilineTextAlignment(.center)
-                    } else if (controller.inputMode == .huskyLens || controller.inputMode == .devFile),
+                    } else if (controller.inputMode == .huskyLens || controller.inputMode == .huskyLensVision
+                                || controller.inputMode == .devFile),
                               !controller.connectionStatus.isEmpty,
                               controller.connectionStatus != "connack",
                               controller.connectionStatus != "connected" {

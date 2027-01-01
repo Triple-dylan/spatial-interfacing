@@ -46,6 +46,13 @@ public final class HandPosePipeline: @unchecked Sendable {
         onVisionMs?(visionMs)
 
         guard let observations = request.results else { return }
+        if let image = CMSampleBufferGetImageBuffer(sampleBuffer) {
+            let w = Double(CVPixelBufferGetWidth(image))
+            let h = Double(CVPixelBufferGetHeight(image))
+            let swap = orientation == .left || orientation == .right
+                || orientation == .leftMirrored || orientation == .rightMirrored
+            videoSize = swap ? Vec2(h, w) : Vec2(w, h)
+        }
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
         let observed = observations.compactMap { obs -> ObservedHand? in
             makeHand(from: obs)
@@ -75,6 +82,7 @@ public final class HandPosePipeline: @unchecked Sendable {
     private func makeHand(from observation: VNHumanHandPoseObservation) -> ObservedHand? {
         guard let points = try? observation.recognizedPoints(.all) else { return nil }
         var joints = [Vec2](repeating: .zero, count: 21)
+        var found = [Bool](repeating: false, count: 21)
         var ok = false
         let map: [(VNHumanHandPoseObservation.JointName, JointIndex)] = [
             (.wrist, .wrist),
@@ -95,8 +103,18 @@ public final class HandPosePipeline: @unchecked Sendable {
                 mirrored: mirrored
             )
             joints[idx.rawValue] = view
+            found[idx.rawValue] = true
         }
         guard ok else { return nil }
+        // Need the joints that gestures depend on; otherwise skip this hand for one frame
+        // (the tracker coasts) instead of letting missing points jump to the screen corner.
+        let required: [JointIndex] = [.wrist, .thumbTip, .indexTip, .middleMCP]
+        guard required.allSatisfy({ found[$0.rawValue] }) else { return nil }
+        // Fill any other low-confidence joint from the joint before it on the same finger.
+        let parent: [Int] = [0, 0, 1, 2, 3, 0, 5, 6, 7, 0, 9, 10, 11, 0, 13, 14, 15, 0, 17, 18, 19]
+        for i in 1..<21 where !found[i] {
+            joints[i] = joints[parent[i]]
+        }
         let chirality: HandChirality
         switch observation.chirality {
         case .left: chirality = .left
