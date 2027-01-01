@@ -1,0 +1,4 @@
+pygame>=2.5
+numpy>=1.26
+pyserial>=3.5
+pyhuskylens[serial]>=2.3.0
