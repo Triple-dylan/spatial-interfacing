@@ -45,8 +45,11 @@ public final class StudioLogger: @unchecked Sendable {
         case let .stringCommitted(id, length, note):
             logEvent("string_committed id=\(id) length=\(String(format: "%.1f", length)) note=\(note)")
         case let .stringDeleted(id): logEvent("string_deleted id=\(id)")
-        case let .pluck(sid, freq, tid, tip):
-            logEvent("pluck string=\(sid) freq=\(String(format: "%.2f", freq)) track=\(tid) tip=\(tip.rawValue)")
+        case let .pluck(sid, freq, tid, tip, velocity):
+            logEvent(
+                "pluck string=\(sid) freq=\(String(format: "%.2f", freq)) track=\(tid) tip=\(tip.rawValue) "
+                    + "velocity=\(String(format: "%.2f", velocity))"
+            )
         case let .windowCreated(id): logEvent("window_created id=\(id)")
         case let .windowLocked(id, rect):
             logEvent("window_locked id=\(id) rect=\(Int(rect.w))x\(Int(rect.h))@\(Int(rect.x)),\(Int(rect.y))")

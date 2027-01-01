@@ -123,6 +123,41 @@ final class StringWorldTests: XCTestCase {
         XCTAssertFalse(noPluck.contains { if case .pluck = $0 { return true }; return false })
     }
 
+    func testStrumVibratesStringWithVelocity() {
+        var world = StringWorld()
+        world.strings = [HarpString(id: 4, a: Vec2(600, 100), b: Vec2(600, 700), freq: 329.63, noteName: "E4")]
+        _ = world.update(tracks: [], nowMs: 0)
+
+        // Ring fingertip sweeps across the string between two frames 33 ms apart.
+        var open = TestHands.track(id: 5, at: Vec2(500, 300))
+        var joints = open.hand.rawJoints
+        joints[JointIndex.ringTip.rawValue] = Vec2(660, 300)
+        open.hand.rawJoints = joints
+        open.hand.joints = joints
+        open.prevRingTip = Vec2(560, 300)
+
+        let events = world.update(tracks: [open], nowMs: 33)
+        let plucks = events.compactMap { event -> (TipKind, Double)? in
+            if case let .pluck(_, _, _, tip, velocity) = event { return (tip, velocity) }
+            return nil
+        }
+        XCTAssertTrue(plucks.contains { $0.0 == .ring }, "ring finger should pluck")
+        XCTAssertGreaterThan(plucks.first { $0.0 == .ring }?.1 ?? 0, 0.5, "fast sweep is a hard pluck")
+        XCTAssertGreaterThan(world.strings[0].vibration.amplitude, 10)
+
+        world.stepPhysics(dt: 1.0 / 60.0)
+        XCTAssertGreaterThan(world.strings[0].vibration.amplitude, 1)
+    }
+
+    func testNoteChangeFlagsColorPop() {
+        var s = HarpString(id: 1, a: Vec2(100, 100), b: Vec2(300, 100), freq: 0, noteName: "")
+        s.retune(scale: .pentatonic, viewWidth: 1280, viewHeight: 800)
+        XCTAssertEqual(s.notePop, 1)
+        s.notePop = 0
+        s.retune(scale: .pentatonic, viewWidth: 1280, viewHeight: 800)
+        XCTAssertEqual(s.notePop, 0, "same note, no pop")
+    }
+
     func testPeerHandDropoutDoesNotResetHeldStringGrab() {
         var world = StringWorld()
         world.strings = [HarpString(id: 1, a: Vec2(200, 200), b: Vec2(500, 200), freq: 440, noteName: "A4")]
