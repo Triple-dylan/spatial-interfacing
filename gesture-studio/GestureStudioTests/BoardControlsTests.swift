@@ -93,4 +93,21 @@ final class BoardControlsTests: XCTestCase {
         }
         XCTAssertTrue(session.strings.strings.isEmpty, "holding a fingertip on ✕ deletes the string")
     }
+
+    func testWindowDeleteHandleSitsClearOfTheResizeCorner() {
+        let w = XRayWindowModel(id: 1, rect: CGRectLike(x: 300, y: 200, w: 240, h: 180))
+        let handle = BoardLayout.deleteHandle(for: w)
+        XCTAssertLessThan(handle.maxY, w.rect.minY, "above the box, so pinching the corner resizes")
+        let top = XRayWindowModel(id: 2, rect: CGRectLike(x: 300, y: 10, w: 240, h: 180))
+        XCTAssertGreaterThanOrEqual(BoardLayout.deleteHandle(for: top).minY, 4, "stays on screen")
+    }
+
+    func testPinchNearACornerGrabsItForResize() {
+        var world = WindowWorld()
+        world.windows = [XRayWindowModel(id: 1, rect: CGRectLike(x: 300, y: 200, w: 240, h: 180))]
+        // 25 px off the bottom-right corner: tracking is rarely pixel-exact.
+        let near = Vec2(540 + 18, 380 + 18)
+        _ = world.update(tracks: [TestHands.track(id: 1, at: near, pinching: true, pinchStarted: true)], nowMs: 0)
+        XCTAssertEqual(world.edit?.mode, .resize)
+    }
 }

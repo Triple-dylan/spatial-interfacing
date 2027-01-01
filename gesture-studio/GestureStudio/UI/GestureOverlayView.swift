@@ -82,12 +82,41 @@ struct GestureOverlayView: View {
             }
         }
 
-        // Neon frame with corner brackets and a label.
+        // Frame color and width show what's happening: hover, moving, resizing, drawing.
+        let (frameColor, frameWidth, tag): (Color, CGFloat, String?) = {
+            switch window.state {
+            case "hover": return (cyan, 2.5, nil)
+            case "drag": return (Color(red: 1, green: 0.85, blue: 0.3), 3, "MOVING")
+            case "resize": return (Color(red: 1, green: 0.55, blue: 0.25), 3, "RESIZING")
+            case "draft": return (Color.white, 2, "DRAWING · let go to place")
+            default: return (cyan.opacity(0.85), 1.5, nil)
+            }
+        }()
         context.drawLayer { layer in
             layer.addFilter(.blur(radius: 6))
-            layer.stroke(shape, with: .color(cyan.opacity(0.8)), lineWidth: 5)
+            layer.stroke(shape, with: .color(frameColor.opacity(0.8)), lineWidth: frameWidth * 3)
         }
-        context.stroke(shape, with: .color(cyan), lineWidth: 1.5)
+        if window.state == "draft" {
+            context.stroke(shape, with: .color(frameColor), style: StrokeStyle(lineWidth: frameWidth, dash: [8, 6]))
+        } else {
+            context.stroke(shape, with: .color(frameColor), lineWidth: frameWidth)
+        }
+        // Corner handles: pinch one to resize.
+        if window.state != "draft" {
+            let hs: CGFloat = window.state == "resize" || window.state == "hover" ? 14 : 10
+            for c in [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
+                      CGPoint(x: r.minX, y: r.maxY), CGPoint(x: r.maxX, y: r.maxY)] {
+                let box = CGRect(x: c.x - hs / 2, y: c.y - hs / 2, width: hs, height: hs)
+                context.fill(Path(roundedRect: box, cornerRadius: 3), with: .color(frameColor))
+                context.stroke(Path(roundedRect: box, cornerRadius: 3), with: .color(.black.opacity(0.6)), lineWidth: 1)
+            }
+        }
+        if let tag {
+            context.draw(
+                Text(tag).font(.system(size: 11, weight: .heavy, design: .rounded)).foregroundColor(frameColor),
+                at: CGPoint(x: r.midX, y: r.maxY + 14)
+            )
+        }
         let arm = min(28, min(r.width, r.height) * 0.25)
         var brackets = Path()
         for (corner, dx, dy) in [
@@ -306,6 +335,21 @@ struct GestureOverlayView: View {
         }
 
         let pinch = track.hand.pinchPoint
+        if controller.tool == .xray, !track.pinching, controller.draftWindow == nil {
+            // Say what a pinch here would do.
+            let hint: String = {
+                for w in controller.windows.reversed() {
+                    if Geometry.hitCorner(pinch, w.rect, threshold: 34) != nil { return "pinch to resize" }
+                    if Geometry.pointInRect(pinch, w.rect) { return "pinch to move" }
+                }
+                return "pinch and drag to draw a box"
+            }()
+            context.draw(
+                Text(hint).font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundColor(.white.opacity(0.9)),
+                at: CGPoint(x: pinch.x, y: pinch.y - 26)
+            )
+        }
         let radius: CGFloat = 12
         let ring = CGRect(x: pinch.x - radius, y: pinch.y - radius, width: radius * 2, height: radius * 2)
         context.stroke(Path(ellipseIn: ring), with: .color(.white.opacity(0.7)), lineWidth: 1.5)
