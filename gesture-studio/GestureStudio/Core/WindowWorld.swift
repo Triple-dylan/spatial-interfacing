@@ -69,11 +69,18 @@ public struct WindowWorld {
     public var twoHandJoinMs: Double = 250
     /// Scale so a full finger spread yields a large window.
     public var spreadScale: Double = 2.8
+    /// X-ray tool: a one-hand pinch in empty space draws a box from where the
+    /// pinch started to where the hand is, committed on release.
+    public var drawWithPinch = false
+    /// Boxes smaller than this on either side are dropped on release.
+    public var minDrawSize: Double = 60
 
     private var nextWindowID = 1
     private var collector = GestureEventCollector()
     /// Pending first-hand corner grab awaiting a partner within `twoHandJoinMs`.
     private var pendingTwoHand: WindowEdit?
+    /// Where a pinch-drawn box started (nil for four-finger drafts).
+    private var pinchAnchor: Vec2?
 
     public init(viewSize: Vec2 = Vec2(1280, 800)) {
         self.viewSize = viewSize
@@ -169,6 +176,28 @@ public struct WindowWorld {
 
             if let current = self.edit {
                 updateEdit(current, pinching: pinching, nowMs: nowMs)
+            }
+            markHover(tracks)
+            return collector.events
+        }
+
+        // --- Pinch-drawn box (X-ray tool) ---
+        if let anchor = pinchAnchor, let current = draft {
+            if let track = pinching[current.trackID] {
+                let p = track.hand.pinchPoint
+                var d = current
+                d.rect = Geometry.normalizeRect(x0: anchor.x, y0: anchor.y, x1: p.x, y1: p.y, minSize: 1)
+                d.center = d.rect.center
+                draft = d
+            } else if let held = tracks.first(where: { $0.id == current.trackID }), held.pinching {
+                // Briefly lost track that is still pinching: keep drawing.
+            } else {
+                pinchAnchor = nil
+                if current.rect.w >= minDrawSize, current.rect.h >= minDrawSize {
+                    lockDraft()
+                } else {
+                    draft = nil
+                }
             }
             markHover(tracks)
             return collector.events
@@ -289,8 +318,49 @@ public struct WindowWorld {
             return collector.events
         }
 
+        // X-ray tool: a pinch in empty space starts drawing a box.
+        if drawWithPinch {
+            for track in tracks where track.pinchStarted {
+                let p = track.hand.pinchPoint
+                pinchAnchor = p
+                draft = WindowDraft(
+                    trackID: track.id,
+                    center: p,
+                    rect: CGRectLike(x: p.x, y: p.y, w: 1, h: 1),
+                    maxSpread: 0,
+                    lastGrowthMs: nowMs
+                )
+                collector.emit(.windowCreated(id: -1))
+                markHover(tracks)
+                return collector.events
+            }
+        }
+
         markHover(tracks)
         return collector.events
+    }
+
+    /// Remove one window. Returns true if it existed.
+    @discardableResult
+    public mutating func deleteWindow(id: Int) -> Bool {
+        guard let idx = windows.firstIndex(where: { $0.id == id }) else { return false }
+        windows.remove(at: idx)
+        if edit?.windowID == id {
+            edit = nil
+            pendingTwoHand = nil
+            trashHot = false
+        }
+        return true
+    }
+
+    /// Remove every window and any box being drawn.
+    public mutating func clear() {
+        windows.removeAll()
+        draft = nil
+        edit = nil
+        pendingTwoHand = nil
+        pinchAnchor = nil
+        trashHot = false
     }
 
     private mutating func windowRect(from track: HandTrack) -> CGRectLike {

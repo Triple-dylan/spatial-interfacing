@@ -30,6 +30,9 @@ public final class StudioController: ObservableObject {
     @Published public var perfText = ""
     /// X-ray picture for each window id (the draft window uses -1).
     @Published public var xrayImages: [Int: CGImage] = [:]
+    @Published public var tool: BoardTool = .strings
+    /// 0...1 fingertip-hold fill per button or delete handle.
+    @Published public var dwellProgress: [String: Double] = [:]
     @Published public var fatalInputError: String?
     @Published public var singletonBlocked = false
 
@@ -486,7 +489,27 @@ public final class StudioController: ObservableObject {
         }
     }
 
+    public func selectTool(_ tool: BoardTool) {
+        apply(session.perform(.selectTool(tool)))
+    }
+
+    public func clearBoard() {
+        apply(session.perform(.clearBoard))
+    }
+
+    /// Mouse click on a button or delete handle.
+    public func perform(_ action: BoardTarget.Action) {
+        apply(session.perform(action))
+    }
+
+    private func apply(_ events: [GestureEvent]) {
+        for event in events { StudioLogger.shared.logGesture(event) }
+        applySessionState()
+    }
+
     private func applySessionState() {
+        tool = session.tool
+        dwellProgress = session.dwell.progress
         strings = session.strings.strings
         windows = session.windows.windows
         trashHot = session.strings.trashHot || session.windows.trashHot

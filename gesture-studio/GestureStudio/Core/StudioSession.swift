@@ -7,6 +7,11 @@ public struct StudioSession {
     public var windows: WindowWorld
     public var sequencer = FrameSequencer()
     public var viewSize: Vec2
+    /// What a one-hand pinch-and-stretch draws.
+    public private(set) var tool: BoardTool = .strings
+    /// Fingertip holds on buttons and delete handles.
+    public var dwell = DwellPress()
+    private var lastFrameMs: Double?
 
     public init(viewSize: Vec2 = Vec2(1280, 800)) {
         self.viewSize = viewSize
@@ -26,10 +31,53 @@ public struct StudioSession {
         return processFresh(fresh)
     }
 
+    public mutating func selectTool(_ tool: BoardTool) {
+        self.tool = tool
+        windows.drawWithPinch = tool == .xray
+    }
+
+    /// Wipe every string and X-ray box.
+    public mutating func clearBoard() {
+        strings.clear()
+        windows.clear()
+    }
+
+    /// Buttons and delete handles on screen right now.
+    public var targets: [BoardTarget] {
+        BoardLayout.targets(strings: strings.strings, windows: windows.windows)
+    }
+
+    /// Run a button or delete handle, from a fingertip hold or a mouse click.
+    public mutating func perform(_ action: BoardTarget.Action) -> [GestureEvent] {
+        switch action {
+        case let .selectTool(tool):
+            selectTool(tool)
+            return [.toolSelected(tool)]
+        case .clearBoard:
+            clearBoard()
+            return [.boardCleared]
+        case let .deleteString(id):
+            return strings.deleteString(id: id) ? [.stringDeleted(id: id)] : []
+        case let .deleteWindow(id):
+            return windows.deleteWindow(id: id) ? [.windowDeleted(id: id)] : []
+        }
+    }
+
     /// Bypass sequencer — used when the caller already consumed the frame.
     public mutating func processFresh(_ frame: HandFrame) -> [GestureEvent] {
         let nowMs = frame.timestamp * 1000
         var events: [GestureEvent] = []
+        let dtMs = lastFrameMs.map { Geometry.clamp(nowMs - $0, 0, 200) } ?? 0
+        lastFrameMs = nowMs
+
+        // Open-hand index fingertips press buttons and delete handles by holding still on them.
+        let fingertips = frame.tracks
+            .filter { $0.missingMs == 0 && !$0.pinching && !$0.fourFingerPinching }
+            .map { $0.hand.rawJoint(.indexTip) }
+        let pressed = dwell.update(targets: targets, fingertips: fingertips, dtMs: dtMs)
+        for target in pressed {
+            events.append(contentsOf: perform(target.action))
+        }
 
         // Windows take hit-test priority: if a pinch starts inside a window, strings ignore it.
         let windowEvents = windows.update(tracks: frame.tracks, nowMs: nowMs)

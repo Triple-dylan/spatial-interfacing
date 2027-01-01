@@ -56,6 +56,8 @@ public final class StudioLogger: @unchecked Sendable {
         case let .windowDeleted(id): logEvent("window_deleted id=\(id)")
         case let .grabStart(kind, id, tid): logEvent("grab_start \(kind.rawValue)=\(id) track=\(tid)")
         case let .grabRelease(kind, id, tid): logEvent("grab_release \(kind.rawValue)=\(id) track=\(tid)")
+        case let .toolSelected(tool): logEvent("tool_selected \(tool.rawValue)")
+        case .boardCleared: logEvent("board_cleared")
         }
     }
 
