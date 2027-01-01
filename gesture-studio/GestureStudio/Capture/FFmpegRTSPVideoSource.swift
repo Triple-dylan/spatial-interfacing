@@ -239,9 +239,22 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
             defer { self?.readerGroup.leave() }
+            // POSIX read returns as soon as any stderr bytes are available.
+            // FileHandle.readData(ofLength: 4096) can block until 4096 bytes or EOF,
+            // which hides a short ready line while the child is still alive.
+            let fd = stderrHandle.fileDescriptor
+            var buf = [UInt8](repeating: 0, count: 4096)
             while true {
-                let chunk = stderrHandle.readData(ofLength: 4096)
-                if chunk.isEmpty { break }
+                let n: Int = buf.withUnsafeMutableBytes { raw in
+                    guard let base = raw.baseAddress else { return -1 }
+                    while true {
+                        let rc = Darwin.read(fd, base, 4096)
+                        if rc < 0, errno == EINTR { continue }
+                        return rc
+                    }
+                }
+                if n <= 0 { break }
+                let chunk = Data(buf.prefix(n))
                 guard let self else { break }
                 self.lifecycle.async {
                     guard self.generation == gen else { return }
