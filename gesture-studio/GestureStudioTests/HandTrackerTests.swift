@@ -51,6 +51,33 @@ final class HandTrackerTests: XCTestCase {
         XCTAssertTrue(t3.isEmpty)
     }
 
+    func testDroppedHandCoastsAlongItsMotion() {
+        var tracker = HandTracker()
+        let a = HandFixtures.openHand(at: Vec2(400, 300))
+        let b = HandFixtures.openHand(at: Vec2(430, 300))
+        _ = tracker.update(observations: [a], sequence: 1, timestamp: 0, dt: 1.0 / 30.0)
+        let seen = tracker.update(observations: [b], sequence: 2, timestamp: 1.0 / 30.0, dt: 1.0 / 30.0)
+        let x0 = seen[0].hand.centroid.x
+        let lost = tracker.update(observations: [], sequence: 3, timestamp: 2.0 / 30.0, dt: 1.0 / 30.0)
+        XCTAssertEqual(lost.count, 1, "hand is kept through a dropped frame")
+        XCTAssertGreaterThan(lost[0].hand.centroid.x, x0, "and keeps moving the way it was going")
+    }
+
+    func testSmoothingUsesRealTimeNotFrameCount() {
+        // Uneven frame timing must not make the smoothed point run backward.
+        var tracker = HandTracker()
+        var t = 0.0
+        var lastX = -Double.infinity
+        for (i, dt) in [0.033, 0.02, 0.05, 0.016, 0.04, 0.033].enumerated() {
+            t += dt
+            let hand = HandFixtures.openHand(at: Vec2(300 + Double(i) * 20, 300))
+            let tracks = tracker.update(observations: [hand], sequence: UInt64(i + 1), timestamp: t, dt: dt)
+            let x = tracks[0].hand.joints[JointIndex.wrist.rawValue].x
+            XCTAssertGreaterThanOrEqual(x, lastX - 0.001)
+            lastX = x
+        }
+    }
+
     func testPinchStateAttachesToTrackIDNotArrayIndex() {
         var tracker = HandTracker()
         let pinched = HandFixtures.pinchingHand(at: Vec2(400, 400), chirality: .right)

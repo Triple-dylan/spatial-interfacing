@@ -19,6 +19,18 @@ public final class AtomicBool: @unchecked Sendable {
         return true
     }
 
+    public var isSet: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    public func set(_ newValue: Bool) {
+        lock.lock()
+        value = newValue
+        lock.unlock()
+    }
+
     public func clear() {
         lock.lock()
         value = false

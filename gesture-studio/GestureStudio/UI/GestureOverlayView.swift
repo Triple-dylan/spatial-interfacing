@@ -27,7 +27,7 @@ struct GestureOverlayView: View {
             if let draft = controller.draftString {
                 drawDraftString(draft, note: controller.liveNote, context: &context)
             }
-            for track in controller.tracks where track.missingMs == 0 {
+            for track in controller.tracks {
                 drawHandFeedback(track, context: &context)
             }
         }
@@ -77,7 +77,7 @@ struct GestureOverlayView: View {
             ))
 
             // Bones only inside the window.
-            for track in controller.tracks where track.missingMs == 0 {
+            for track in controller.tracks {
                 drawBones(track, context: &layer)
             }
         }
@@ -275,10 +275,25 @@ struct GestureOverlayView: View {
 
     private func drawHandFeedback(_ track: HandTrack, context: inout GraphicsContext) {
         if controller.showDebugJoints {
-            for j in track.hand.joints {
-                let r = CGRect(x: j.x - 2, y: j.y - 2, width: 4, height: 4)
-                context.fill(Path(ellipseIn: r), with: .color(.green.opacity(0.8)))
+            // Red: what the tracker saw this frame. Green: the smoothed points the app uses.
+            for j in track.hand.rawJoints {
+                let r = CGRect(x: j.x - 2.5, y: j.y - 2.5, width: 5, height: 5)
+                context.fill(Path(ellipseIn: r), with: .color(.red.opacity(0.85)))
             }
+            for j in track.hand.joints {
+                let r = CGRect(x: j.x - 3, y: j.y - 3, width: 6, height: 6)
+                context.stroke(Path(ellipseIn: r), with: .color(.green), lineWidth: 1.5)
+            }
+            let held = track.missingMs > 0 ? "  holding \(Int(track.missingMs)) ms" : ""
+            let pinch = track.pinching ? "  PINCH" : (track.fourFingerPinching ? "  FOUR" : "")
+            let label = "hand \(track.id)  conf \(String(format: "%.2f", track.hand.confidence))  "
+                + "\(controller.trackingFPS) fps\(pinch)\(held)"
+            let w = track.hand.joint(.wrist)
+            context.draw(
+                Text(label).font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundColor(track.missingMs > 0 ? .orange : .green),
+                at: CGPoint(x: w.x, y: w.y + 22)
+            )
         }
 
         if track.fourFingerPinching {

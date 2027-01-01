@@ -33,7 +33,10 @@ public enum FrameSourceError: Error, LocalizedError {
 }
 
 public enum InputSourceMode: String, CaseIterable, Identifiable, Sendable {
-    case huskyLens = "HuskyLens 2"
+    /// HuskyLens video, with the Mac's own hand tracking on every frame (steadier).
+    case huskyLensVision = "HuskyLens + Mac hand tracking"
+    /// HuskyLens video, with the camera's own hand keypoints over MQTT.
+    case huskyLens = "HuskyLens 2 (camera tracking)"
     case faceTimeVision = "FaceTime + Vision (fallback)"
     case replay = "JSONL Replay"
     case devFile = "Dev File (mp4/h264)"

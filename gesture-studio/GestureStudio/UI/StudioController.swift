@@ -12,7 +12,7 @@ public final class StudioController: ObservableObject {
     @Published public var cameraName: String = "HuskyLens 2"
     @Published public var devices: [AVCaptureDevice] = []
     @Published public var selectedDeviceID: String = ""
-    @Published public var inputMode: InputSourceMode = .huskyLens
+    @Published public var inputMode: InputSourceMode = .huskyLensVision
     @Published public var mirrored = true
     @Published public var showDebugJoints = false
     @Published public var showPerf = false
@@ -31,6 +31,9 @@ public final class StudioController: ObservableObject {
     /// X-ray picture for each window id (the draft window uses -1).
     @Published public var xrayImages: [Int: CGImage] = [:]
     @Published public var tool: BoardTool = .strings
+    /// Hand frames per second reaching the gestures (shown in debug view).
+    @Published public var trackingFPS: Int = 0
+    private var handFrameTimes: [CFTimeInterval] = []
     /// 0...1 fingertip-hold fill per button or delete handle.
     @Published public var dwellProgress: [String: Double] = [:]
     @Published public var fatalInputError: String?
@@ -57,7 +60,7 @@ public final class StudioController: ObservableObject {
 
     public var showsPixelPreview: Bool {
         switch inputMode {
-        case .huskyLens, .replay, .devFile: return true
+        case .huskyLensVision, .huskyLens, .replay, .devFile: return true
         case .faceTimeVision: return false
         }
     }
@@ -74,6 +77,11 @@ public final class StudioController: ObservableObject {
 
     /// Coalesce CVDisplayLink → main: at most one pending tick.
     nonisolated(unsafe) private let tickPending = AtomicBool()
+    /// Run the Mac's hand tracking on HuskyLens video frames (set from the main actor).
+    nonisolated private let visionOnVideo = AtomicBool()
+    /// One Vision request at a time; frames that arrive while it's busy are skipped.
+    nonisolated private let visionBusy = AtomicBool()
+    nonisolated private let visionQueue = DispatchQueue(label: "com.dylandahl.gesturestudio.vision", qos: .userInteractive)
 
     private var perfTimer: DispatchSourceTimer?
     private let perfQueue = DispatchQueue(label: "com.dylandahl.gesturestudio.perf")
@@ -179,6 +187,7 @@ public final class StudioController: ObservableObject {
     }
 
     private func stopCurrentInput() {
+        visionOnVideo.set(false)
         visionFrameSource.stop()
         videoSource.stop()
         huskyHands.stop()
@@ -199,7 +208,21 @@ public final class StudioController: ObservableObject {
         pipeline.viewSize = session.viewSize
         pixelStore.setMirrored(mirrored)
 
+        visionOnVideo.set(inputMode == .huskyLensVision)
         switch inputMode {
+        case .huskyLensVision:
+            cameraAccess = .authorized
+            cameraName = "HuskyLens 2"
+            connectionStatus = "starting huskylens video"
+            videoSource.setInput(.rtsp(FFmpegRTSPVideoSource.defaultURL))
+            do {
+                try videoSource.start()
+                videoSource.setMirrored(mirrored)
+            } catch {
+                fatalInputError = error.localizedDescription
+                connectionStatus = "video: \(error.localizedDescription)"
+                StudioLogger.shared.logEvent("husky_video_failed \(error.localizedDescription)")
+            }
         case .huskyLens:
             cameraAccess = .authorized
             cameraName = "HuskyLens 2"
@@ -393,7 +416,16 @@ public final class StudioController: ObservableObject {
             cameraFrameTimes.append(now)
         }
 
-        if inputMode == .huskyLens || inputMode == .devFile {
+        if inputMode == .huskyLensVision {
+            if let hint = videoSource.setupHint {
+                if connectionStatus != hint { connectionStatus = hint }
+            } else if let err = videoSource.lastError {
+                if err.contains("failed after") { fatalInputError = err }
+                if connectionStatus != err { connectionStatus = err }
+            } else if connectionStatus != "connected" {
+                connectionStatus = "connected"
+            }
+        } else if inputMode == .huskyLens || inputMode == .devFile {
             let status = huskyHands.currentStatus()
             if inputMode == .huskyLens, let hint = videoSource.setupHint {
                 // Camera stream is off or unreachable: keep the fix on screen.
@@ -425,6 +457,7 @@ public final class StudioController: ObservableObject {
 
         let mailbox = activeMailbox()
         if let frame = mailbox.consumeForGestures() {
+            handFrameTimes.append(now)
             let events = session.process(frame)
             applySessionState()
             for event in events {
@@ -442,6 +475,9 @@ public final class StudioController: ObservableObject {
             }
         }
         stringsWereMoving = stringsMoving
+
+        handFrameTimes.removeAll { now - $0 > 1.0 }
+        if handFrameTimes.count != trackingFPS { trackingFPS = handFrameTimes.count }
 
         updateXRay()
         updatePerfHUD(now: now)
@@ -484,7 +520,7 @@ public final class StudioController: ObservableObject {
         switch inputMode {
         case .huskyLens, .replay, .devFile:
             return huskyHands.mailbox
-        case .faceTimeVision:
+        case .faceTimeVision, .huskyLensVision:
             return pipeline.mailbox
         }
     }
@@ -562,7 +598,7 @@ public final class StudioController: ObservableObject {
         switch inputMode {
         case .huskyLens, .replay, .devFile:
             kpMsgs = huskyHands.keypointMessagesPerSecond(now: now)
-        case .faceTimeVision:
+        case .faceTimeVision, .huskyLensVision:
             kpMsgs = 0
         }
         let frameP50 = percentile(frameTimingMs.sorted(), 0.50)
@@ -583,7 +619,7 @@ public final class StudioController: ObservableObject {
         switch inputMode {
         case .huskyLens, .replay, .devFile:
             kpMsgs = huskyHands.keypointMessagesPerSecond(now: now)
-        case .faceTimeVision:
+        case .faceTimeVision, .huskyLensVision:
             kpMsgs = 0
         }
         let overlayFPS = Double(overlayFrameTimes.filter { now - $0 < 1.0 }.count)
@@ -647,7 +683,16 @@ extension StudioController: SampleBufferFrameDelegate {
         didOutput sampleBuffer: CMSampleBuffer,
         mirrored: Bool
     ) {
-        _ = sampleBuffer
         _ = mirrored
+        guard visionOnVideo.isSet else { return }
+        // Keep latency low: skip this frame if the last one is still being analysed.
+        guard visionBusy.testAndSet() else { return }
+        let pipeline = self.pipeline
+        let busy = visionBusy
+        nonisolated(unsafe) let frame = sampleBuffer
+        visionQueue.async {
+            pipeline.process(sampleBuffer: frame, orientation: .up)
+            busy.clear()
+        }
     }
 }
