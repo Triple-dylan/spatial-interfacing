@@ -27,5 +27,5 @@ xcodebuild \
   -derivedDataPath ./build \
   -destination 'platform=macOS' \
   CODE_SIGNING_ALLOWED="${CODE_SIGNING_ALLOWED:-YES}" \
-  "${TEAM_ARGS[@]}" \
+  ${TEAM_ARGS[@]+"${TEAM_ARGS[@]}"} \
   test

@@ -81,7 +81,7 @@ public struct WindowWorld {
 
     public mutating func update(tracks: [HandTrack], nowMs: Double) -> [GestureEvent] {
         collector.reset()
-        trashHot = false
+        // Keep trashHot from the previous drag so releasing over the trash still closes.
 
         for i in windows.indices {
             if windows[i].state != "drag" && windows[i].state != "resize" && windows[i].state != "grab" {
@@ -149,6 +149,7 @@ public struct WindowWorld {
                     // Both gone — but a held track (missingMs) with pinching still true must not reset.
                     let held = tracks.filter { ids.contains($0.id) && $0.pinching }
                     if held.isEmpty {
+                        refreshTrashForRelease(edit: edit, tracks: tracks)
                         commitEdit()
                         markHover(tracks)
                         return collector.events
@@ -159,6 +160,7 @@ public struct WindowWorld {
                 if let survivor = tracks.first(where: { $0.id == edit.trackID }), survivor.pinching {
                     // Track still held — do not reset.
                 } else {
+                    refreshTrashForRelease(edit: edit, tracks: tracks)
                     commitEdit()
                     markHover(tracks)
                     return collector.events
@@ -353,6 +355,19 @@ public struct WindowWorld {
         trashHot = Geometry.inTrashZone(p, width: viewSize.x, height: viewSize.y)
             || Geometry.rectHitsTrash(windows[idx].rect, width: viewSize.x, height: viewSize.y)
         _ = nowMs
+    }
+
+    private mutating func refreshTrashForRelease(edit: WindowEdit, tracks: [HandTrack]) {
+        if let idx = windows.firstIndex(where: { $0.id == edit.windowID }) {
+            trashHot = trashHot || Geometry.rectHitsTrash(
+                windows[idx].rect, width: viewSize.x, height: viewSize.y
+            )
+        }
+        if let hand = tracks.first(where: { $0.id == edit.trackID }) {
+            trashHot = trashHot || Geometry.inTrashZone(
+                hand.hand.pinchPoint, width: viewSize.x, height: viewSize.y
+            )
+        }
     }
 
     private mutating func commitEdit() {

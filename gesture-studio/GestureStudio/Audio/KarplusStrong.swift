@@ -34,7 +34,6 @@ public final class KarplusVoice {
         let frac = tuningDelay - Double(integerDelay)
         // First-order allpass for fractional delay: coeff = (1-frac)/(1+frac)
         allpassCoeff = (1.0 - frac) / (1.0 + frac)
-        writeIndex = 0
         allpassState = 0
         filterState = 0
         for i in delay.indices { delay[i] = 0 }
@@ -46,6 +45,9 @@ public final class KarplusVoice {
             let unit = Double(seed >> 11) / Double(1 << 53)
             delay[i] = (unit * 2 - 1) * amplitude
         }
+        // Next write sits just past the excitation so the first read sees delay[0],
+        // not a zero sample at the far end of the buffer.
+        writeIndex = n % delay.count
         attackTotal = max(1, Int(sampleRate * attackMs / 1000.0))
         attackSamplesRemaining = attackTotal
         active = true

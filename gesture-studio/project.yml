@@ -34,6 +34,10 @@ targets:
         ENABLE_TESTABILITY: YES
     entitlements:
       path: GestureStudio/GestureStudio.entitlements
+      properties:
+        com.apple.security.app-sandbox: false
+        com.apple.security.device.camera: true
+        com.apple.security.device.audio-input: false
   GestureStudioTests:
     type: bundle.unit-test
     platform: macOS

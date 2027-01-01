@@ -95,8 +95,9 @@ public struct StringWorld {
     /// Process one fresh hand frame. Returns gesture events (exactly once per edge).
     public mutating func update(tracks: [HandTrack], nowMs: Double) -> [GestureEvent] {
         collector.reset()
-        trashHot = false
         liveNote = ""
+        // Keep trashHot from the previous drag frame so a release can still delete.
+        // It is refreshed while editing and cleared once the grab ends.
         for i in strings.indices {
             strings[i].near = false
             strings[i].flash = max(0, strings[i].flash - 0.045)
@@ -114,6 +115,11 @@ public struct StringWorld {
 
         if let edit, ended.contains(where: { $0.id == edit.trackID })
             || !pinching.contains(where: { $0.id == edit.trackID }) {
+            if let hand = tracks.first(where: { $0.id == edit.trackID }) {
+                trashHot = trashHot || Geometry.inTrashZone(
+                    hand.hand.pinchPoint, width: viewSize.x, height: viewSize.y
+                )
+            }
             commitEdit()
         }
 
@@ -143,6 +149,9 @@ public struct StringWorld {
         }
 
         for track in started {
+            // One create/edit gesture at a time. A second hand starting on the
+            // same frame must not steal the draft (first started hand wins).
+            if draft != nil || edit != nil { break }
             let p = track.hand.pinchPoint
             if let (stringID, mode) = hitString(p) {
                 beginEdit(stringID: stringID, mode: mode, track: track, at: p)
