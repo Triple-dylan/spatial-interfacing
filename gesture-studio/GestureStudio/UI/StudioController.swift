@@ -351,9 +351,11 @@ extension StudioController: PixelBufferFrameDelegate {
         didOutput pixelBuffer: CVPixelBuffer,
         mirrored: Bool
     ) {
+        // Convert on the reader thread and hand the main actor an immutable, Sendable CGImage.
+        let image = PixelBufferStore.makeImage(from: pixelBuffer)
         Task { @MainActor in
             self.pixelStore.mirrored = mirrored
-            self.pixelStore.update(pixelBuffer: pixelBuffer)
+            self.pixelStore.update(image: image)
         }
     }
 }

@@ -30,11 +30,21 @@ public final class PixelBufferStore: ObservableObject {
     public var mirrored = true
 
     public func update(pixelBuffer: CVPixelBuffer) {
-        cgImage = Self.cgImage(from: pixelBuffer)
+        update(image: Self.cgImage(from: pixelBuffer))
+    }
+
+    public func update(image: CGImage?) {
+        cgImage = image
         revision &+= 1
     }
 
-    private static func cgImage(from pb: CVPixelBuffer) -> CGImage? {
+    /// Converts off the main actor. The buffer is freshly allocated per frame by the ffmpeg
+    /// reader and never mutated after delivery, so reading it here is safe.
+    nonisolated public static func makeImage(from pixelBuffer: CVPixelBuffer) -> CGImage? {
+        cgImage(from: pixelBuffer)
+    }
+
+    nonisolated private static func cgImage(from pb: CVPixelBuffer) -> CGImage? {
         CVPixelBufferLockBaseAddress(pb, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(pb) else { return nil }
