@@ -63,8 +63,9 @@ public struct WindowWorld {
     public var reduceMotion = false
 
     public var minSize: Double = 64
-    public var cornerHit: Double = 20
-    public var edgeHit: Double = 20
+    /// Generous grab zones: hand tracking is never pixel-exact.
+    public var cornerHit: Double = 34
+    public var edgeHit: Double = 26
     public var lockIdleMs: Double = 300
     public var twoHandJoinMs: Double = 250
     /// Scale so a full finger spread yields a large window.

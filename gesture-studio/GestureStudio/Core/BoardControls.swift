@@ -68,10 +68,12 @@ public enum BoardLayout {
         return CGRectLike(x: c.x - handleSize / 2, y: c.y - handleSize / 2, w: handleSize, h: handleSize)
     }
 
-    /// Delete handle just inside an X-ray window's top-right corner.
+    /// Delete handle just above an X-ray window's top-right corner, clear of the
+    /// corner you pinch to resize.
     public static func deleteHandle(for w: XRayWindowModel) -> CGRectLike {
-        CGRectLike(
-            x: w.rect.maxX - handleSize - 6, y: w.rect.minY + 6,
+        let above = w.rect.minY - handleSize - 8
+        return CGRectLike(
+            x: w.rect.maxX - handleSize, y: above >= 4 ? above : w.rect.minY + 6,
             w: handleSize, h: handleSize
         )
     }
