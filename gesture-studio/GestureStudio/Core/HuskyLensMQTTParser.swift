@@ -100,21 +100,24 @@ public final class HuskyLensMQTTParser: @unchecked Sendable {
     public static let videoWidth = 1280.0
     public static let videoHeight = 720.0
 
-    private var lastRaw: String?
+    private var lastCanonical: Data?
 
     public init() {}
 
-    public func reset() { lastRaw = nil }
+    public func reset() { lastCanonical = nil }
 
     /// Returns nil for malformed JSON, empty identical duplicates, or non-hand algorithms.
     public func parse(payload: String) -> HuskyLensHandMessage? {
         let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if trimmed == lastRaw { return nil }
         guard let data = trimmed.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
+        guard let canonical = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]) else {
+            return nil
+        }
+        if canonical == lastCanonical { return nil }
         let algorithm = intValue(obj["algorithm"]) ?? 8
         guard algorithm == 8 else { return nil }
         let maxID = intValue(obj["max_id"]) ?? 0
@@ -125,7 +128,7 @@ public final class HuskyLensMQTTParser: @unchecked Sendable {
                   let hand = parseHand(dict) else { continue }
             hands.append(hand)
         }
-        lastRaw = trimmed
+        lastCanonical = canonical
         return HuskyLensHandMessage(
             algorithm: algorithm,
             maxID: maxID,
