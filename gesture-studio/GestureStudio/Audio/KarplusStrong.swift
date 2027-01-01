@@ -1,72 +1,147 @@
 import Foundation
 
-/// Karplus–Strong string with fractional delay (allpass tuning) and a short attack ramp.
+/// One Karplus–Strong delay line: fractional (allpass) tuning, a two-tap loop
+/// filter whose weight sets brightness, and a per-note loop gain for sustain.
+struct KarplusLine {
+    var delay: [Double]
+    var writeIndex = 0
+    var integerDelay = 2
+    var allpassCoeff = 0.0
+    var allpassState = 0.0
+    var filterState = 0.0
+    /// Weight of the previous sample in the loop filter: 0.5 is the classic
+    /// dull average, lower keeps more high harmonics (brighter, longer shimmer).
+    var damping = 0.5
+    var loopGain = 0.996
+
+    init(maxDelay: Int) {
+        delay = [Double](repeating: 0, count: maxDelay)
+    }
+
+    mutating func tune(frequency: Double, sampleRate: Double, damping: Double, decaySeconds: Double) {
+        self.damping = damping
+        // The two-tap loop filter adds `damping` samples of delay; tune the rest with the allpass.
+        let period = sampleRate / max(frequency, 20)
+        let tuningDelay = max(2.0, period - damping)
+        integerDelay = max(2, min(delay.count - 3, Int(floor(tuningDelay))))
+        let frac = tuningDelay - Double(integerDelay)
+        allpassCoeff = (1.0 - frac) / (1.0 + frac)
+        allpassState = 0
+        filterState = 0
+        // Loop gain so the note falls 60 dB in `decaySeconds`, making up for what the
+        // loop filter itself takes off the fundamental each pass.
+        let w = 2 * Double.pi * max(frequency, 20) / sampleRate
+        let filterGain = sqrt((1 - damping) * (1 - damping) + damping * damping
+            + 2 * damping * (1 - damping) * cos(w))
+        let target = pow(10.0, -3.0 / (max(frequency, 20) * max(decaySeconds, 0.1)))
+        loopGain = min(0.9999, target / max(filterGain, 1e-6))
+        for i in delay.indices { delay[i] = 0 }
+    }
+
+    mutating func load(_ excitation: [Double]) {
+        let n = min(integerDelay, excitation.count)
+        for i in 0..<n { delay[i] = excitation[i] }
+        writeIndex = integerDelay % delay.count
+    }
+
+    mutating func next() -> Double {
+        let readIndex = (writeIndex - integerDelay + delay.count) % delay.count
+        let delayed = delay[readIndex]
+        let tuned = allpassCoeff * delayed + allpassState
+        allpassState = delayed - allpassCoeff * tuned
+        let filtered = (1 - damping) * tuned + damping * filterState
+        filterState = tuned
+        delay[writeIndex] = filtered * loopGain
+        writeIndex = (writeIndex + 1) % delay.count
+        return filtered
+    }
+}
+
+/// Plucked harp string: a main Karplus–Strong line plus a quieter twin tuned a
+/// few cents sharp (natural beating), excited by filtered noise shaped for the
+/// pluck point, with velocity setting both loudness and brightness.
 public final class KarplusVoice {
     public let sampleRate: Double
     public private(set) var frequency: Double
     public private(set) var active = false
     public private(set) var age: UInt64 = 0
 
-    private var delay: [Double]
-    private var writeIndex = 0
-    private var integerDelay = 2
-    private var allpassCoeff = 0.0
-    private var allpassState = 0.0
-    private var filterState = 0.0
+    private var main: KarplusLine
+    private var twin: KarplusLine
+    private var twinLevel = 0.32
     private var attackSamplesRemaining = 0
     private var attackTotal = 0
-    private var amplitude = 1.0
+    private var envelope = 0.0
+
+    /// How many cents the twin line is tuned above the main one.
+    public static let twinDetuneCents = 3.5
 
     public init(sampleRate: Double = 48_000, maxDelay: Int = 4096) {
         self.sampleRate = sampleRate
         self.frequency = 440
-        self.delay = [Double](repeating: 0, count: maxDelay)
+        self.main = KarplusLine(maxDelay: maxDelay)
+        self.twin = KarplusLine(maxDelay: maxDelay)
     }
 
-    /// Trigger a new note. Does not stop other voices — caller allocates.
-    public func pluck(frequency: Double, amplitude: Double = 0.7, attackMs: Double = 3.0) {
-        self.frequency = frequency
-        self.amplitude = amplitude
-        // Loop filter (avg) adds ~0.5 sample; tune remaining delay with allpass.
-        let period = sampleRate / max(frequency, 20)
-        let tuningDelay = max(2.0, period - 0.5)
-        integerDelay = max(2, min(delay.count - 3, Int(floor(tuningDelay))))
-        let frac = tuningDelay - Double(integerDelay)
-        // First-order allpass for fractional delay: coeff = (1-frac)/(1+frac)
-        allpassCoeff = (1.0 - frac) / (1.0 + frac)
-        allpassState = 0
-        filterState = 0
-        for i in delay.indices { delay[i] = 0 }
+    /// Seconds for a note to fall 60 dB: low notes ring longer, like a harp.
+    public static func decaySeconds(for frequency: Double) -> Double {
+        Geometry.clamp(6.0 - 0.004 * frequency, 2.2, 5.5)
+    }
 
-        let n = integerDelay
-        var seed: UInt64 = UInt64(frequency * 1000) ^ 0x9E3779B97F4A7C15
-        for i in 0..<n {
-            seed = seed &* 6364136223846793005 &+ 1
-            let unit = Double(seed >> 11) / Double(1 << 53)
-            delay[i] = (unit * 2 - 1) * amplitude
-        }
-        // Next write sits just past the excitation so the first read sees delay[0],
-        // not a zero sample at the far end of the buffer.
-        writeIndex = n % delay.count
+    /// Trigger a new note. `velocity` 0...1 (harder = brighter); `amplitude` is the level.
+    public func pluck(frequency: Double, amplitude: Double = 0.7, velocity: Double = 0.7, attackMs: Double = 3.0) {
+        self.frequency = frequency
+        let v = Geometry.clamp(velocity, 0, 1)
+        let decay = Self.decaySeconds(for: frequency)
+        // Harder plucks keep more high harmonics.
+        let damping = 0.5 - 0.22 * v
+        main.tune(frequency: frequency, sampleRate: sampleRate, damping: damping, decaySeconds: decay)
+        let twinFreq = frequency * pow(2.0, Self.twinDetuneCents / 1200.0)
+        twin.tune(frequency: twinFreq, sampleRate: sampleRate, damping: damping + 0.05, decaySeconds: decay * 0.8)
+
+        let n = main.integerDelay
+        main.load(Self.excitation(count: n, amplitude: amplitude, velocity: v, seed: UInt64(frequency * 1000)))
+        twin.load(Self.excitation(count: twin.integerDelay, amplitude: amplitude, velocity: v,
+                                  seed: UInt64(frequency * 1000) ^ 0xA5A5))
+
         attackTotal = max(1, Int(sampleRate * attackMs / 1000.0))
         attackSamplesRemaining = attackTotal
+        envelope = amplitude
         active = true
         age = 0
     }
 
-    private func nextSample() -> Double {
-        let readIndex = (writeIndex - integerDelay + delay.count) % delay.count
-        let delayed = delay[readIndex]
-        // Allpass fractional delay
-        let tuned = allpassCoeff * delayed + allpassState
-        allpassState = delayed - allpassCoeff * tuned
-        // One-pole averaging loop filter
-        let filtered = 0.5 * (tuned + filterState)
-        filterState = tuned
-        delay[writeIndex] = filtered * 0.996
-        writeIndex = (writeIndex + 1) % delay.count
+    /// Noise burst, low-passed more for soft plucks, with a comb notch for a
+    /// pluck point about 1/7 along the string (a warm harp tone), zero mean.
+    static func excitation(count n: Int, amplitude: Double, velocity: Double, seed: UInt64) -> [Double] {
+        guard n > 0 else { return [] }
+        var state = seed ^ 0x9E3779B97F4A7C15
+        var raw = [Double](repeating: 0, count: n)
+        for i in 0..<n {
+            state = state &* 6364136223846793005 &+ 1
+            raw[i] = Double(state >> 11) / Double(1 << 53) * 2 - 1
+        }
+        // One-pole low-pass: softer plucks are darker.
+        let smooth = 0.75 - 0.6 * velocity
+        var lp = 0.0
+        for i in 0..<n {
+            lp = smooth * lp + (1 - smooth) * raw[i]
+            raw[i] = lp
+        }
+        // Pluck-position comb.
+        let p = max(1, Int(Double(n) / 7.0))
+        var shaped = [Double](repeating: 0, count: n)
+        for i in 0..<n {
+            shaped[i] = raw[i] - raw[(i - p + n) % n]
+        }
+        let mean = shaped.reduce(0, +) / Double(n)
+        let peak = shaped.reduce(0) { max($0, abs($1 - mean)) }
+        let scale = peak > 1e-9 ? amplitude / peak : 0
+        return shaped.map { ($0 - mean) * scale }
+    }
 
-        var sample = filtered
+    private func nextSample() -> Double {
+        var sample = main.next() + twinLevel * twin.next()
         if attackSamplesRemaining > 0 {
             let env = 1.0 - Double(attackSamplesRemaining) / Double(attackTotal)
             sample *= env
@@ -84,7 +159,9 @@ public final class KarplusVoice {
             if idx < buffer.count {
                 buffer[idx] += Float(sample)
             }
-            if attackSamplesRemaining == 0, abs(filterState) < 1e-5, age > UInt64(sampleRate * 0.05) {
+            // Slow envelope follower: stop only once the note has truly died away.
+            envelope = max(abs(sample), envelope * 0.9997)
+            if attackSamplesRemaining == 0, envelope < 2e-4, age > UInt64(sampleRate * 0.1) {
                 active = false
                 return
             }
@@ -122,10 +199,10 @@ public final class KarplusPolyEngine: @unchecked Sendable {
     }
 
     @discardableResult
-    public func noteOn(frequency: Double, amplitude: Double = 0.7) -> Int {
+    public func noteOn(frequency: Double, amplitude: Double = 0.7, velocity: Double = 0.7) -> Int {
         lock.lock(); defer { lock.unlock() }
         if let idx = voices.firstIndex(where: { !$0.active }) {
-            voices[idx].pluck(frequency: frequency, amplitude: amplitude)
+            voices[idx].pluck(frequency: frequency, amplitude: amplitude, velocity: velocity)
             return idx
         }
         var oldestIdx = 0
@@ -136,7 +213,7 @@ public final class KarplusPolyEngine: @unchecked Sendable {
                 oldestIdx = i
             }
         }
-        voices[oldestIdx].pluck(frequency: frequency, amplitude: amplitude)
+        voices[oldestIdx].pluck(frequency: frequency, amplitude: amplitude, velocity: velocity)
         return oldestIdx
     }
 
@@ -146,8 +223,9 @@ public final class KarplusPolyEngine: @unchecked Sendable {
         for v in voices where v.active {
             v.render(into: &buffer, frameCount: frameCount)
         }
+        // Gentle soft clip so several strings at once saturate smoothly instead of clicking.
         for i in buffer.indices {
-            buffer[i] = max(-1, min(1, buffer[i]))
+            buffer[i] = tanhf(buffer[i] * 0.9)
         }
         return buffer
     }

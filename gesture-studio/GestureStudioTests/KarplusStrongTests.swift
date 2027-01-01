@@ -65,3 +65,44 @@ final class KarplusStrongTests: XCTestCase {
         XCTAssertEqual(engine.voices[stolen].frequency, 660, accuracy: 0.01)
     }
 }
+
+final class HarpToneTests: XCTestCase {
+    private func rms(_ x: ArraySlice<Float>) -> Double {
+        sqrt(x.reduce(0) { $0 + Double($1 * $1) } / Double(max(x.count, 1)))
+    }
+
+    func testLowNotesRingLongerThanHighNotes() {
+        XCTAssertGreaterThan(KarplusVoice.decaySeconds(for: 130), KarplusVoice.decaySeconds(for: 1000))
+        let low = KarplusVoice(sampleRate: 48_000)
+        low.pluck(frequency: 196, amplitude: 0.8, velocity: 0.7)
+        let samples = low.renderExclusive(frameCount: 48_000 * 2)
+        // Still clearly audible 1.5 s later: within 30 dB of the start, like a harp string.
+        let early = rms(samples[2_400..<7_200])
+        let late = rms(samples[72_000..<96_000])
+        XCTAssertGreaterThan(late, early * 0.0316, "early \(early) late \(late)")
+    }
+
+    func testHarderPluckIsBrighter() {
+        func brightness(_ velocity: Double) -> Double {
+            let v = KarplusVoice(sampleRate: 48_000)
+            v.pluck(frequency: 330, amplitude: 0.8, velocity: velocity)
+            let s = v.renderExclusive(frameCount: 9_600)
+            // Energy of the sample-to-sample difference vs the signal: more highs → larger ratio.
+            var diff = 0.0, total = 0.0
+            for i in 1..<s.count {
+                let d = Double(s[i] - s[i - 1])
+                diff += d * d
+                total += Double(s[i] * s[i])
+            }
+            return diff / max(total, 1e-12)
+        }
+        XCTAssertGreaterThan(brightness(1.0), brightness(0.1))
+    }
+
+    func testNoteIsNotCutOffEarly() {
+        let engine = KarplusPolyEngine(voiceCount: 2, sampleRate: 48_000)
+        let idx = engine.noteOn(frequency: 440, amplitude: 0.6, velocity: 0.6)
+        for _ in 0..<40 { _ = engine.render(frameCount: 512) } // ~0.43 s
+        XCTAssertTrue(engine.voices[idx].active, "a plucked note should still ring after 0.4 s")
+    }
+}
