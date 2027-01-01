@@ -67,7 +67,13 @@ final class MQTTClientIntegrationTests: XCTestCase {
 
         let failed = expectation(description: "exhausted")
         failed.assertForOverFulfill = false
+        let lock = NSLock()
+        var statesAfterRestart: [String] = []
+        var restarted = false
         client.onState = { state in
+            lock.lock()
+            if restarted { statesAfterRestart.append(state) }
+            lock.unlock()
             if state.contains("failed after") {
                 failed.fulfill()
             }
@@ -76,20 +82,31 @@ final class MQTTClientIntegrationTests: XCTestCase {
         wait(for: [failed], timeout: 6)
         XCTAssertGreaterThanOrEqual(client.reconnectFailureCount, 1)
 
-        // Explicit stop + start must reset the retry counter.
+        // Explicit stop + start must reset the retry budget. On localhost the
+        // refused connect fails within milliseconds, so a zero count is too
+        // brief to sample. Instead check that the first failure after restart
+        // is counted as attempt 1 again rather than ending the retries at once.
         client.stop()
         Thread.sleep(forTimeInterval: 0.2)
+        lock.lock()
+        restarted = true
+        lock.unlock()
         client.start()
-        let deadline = Date().addingTimeInterval(0.2)
-        var sawReset = false
-        while Date() < deadline {
-            if client.reconnectFailureCount == 0 {
-                sawReset = true
-                break
-            }
-            Thread.sleep(forTimeInterval: 0.01)
+        let deadline = Date().addingTimeInterval(3.0)
+        var firstOutcome: String?
+        while Date() < deadline, firstOutcome == nil {
+            lock.lock()
+            firstOutcome = statesAfterRestart.first(where: {
+                $0.contains("mqtt reconnect in") || $0.contains("failed after")
+            })
+            lock.unlock()
+            if firstOutcome == nil { Thread.sleep(forTimeInterval: 0.01) }
         }
-        XCTAssertTrue(sawReset, "explicit restart must reset MQTT retry count")
+        XCTAssertNotNil(firstOutcome, "restart should attempt a connection")
+        XCTAssertTrue(
+            firstOutcome?.contains("(1/2)") ?? false,
+            "explicit restart must reset MQTT retry count, got: \(firstOutcome ?? "nothing")"
+        )
     }
 }
 

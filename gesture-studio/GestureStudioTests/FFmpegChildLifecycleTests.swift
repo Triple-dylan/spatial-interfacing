@@ -128,6 +128,20 @@ final class FFmpegChildLifecycleTests: XCTestCase {
         let pid = waitForChildPID(source: source, timeout: 2)
         XCTAssertNotNil(pid)
 
+        // The fake installs its SIGTERM trap before it writes a frame. Wait for
+        // that frame, or SIGTERM can land while bash is still starting and kill
+        // it at once, which says nothing about the SIGKILL fallback.
+        let frameDeadline = Date().addingTimeInterval(3.0)
+        var sawFrame = false
+        while Date() < frameDeadline {
+            if source.takeLatestSample() != nil {
+                sawFrame = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        XCTAssertTrue(sawFrame, "fake ffmpeg should deliver its frame before stop")
+
         let started = Date()
         source.stopAndWaitForChild()
         let elapsed = Date().timeIntervalSince(started)
