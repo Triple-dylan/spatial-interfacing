@@ -79,15 +79,22 @@ final class MQTTClientIntegrationTests: XCTestCase {
         // Explicit stop + start must reset the retry counter.
         client.stop()
         Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertGreaterThanOrEqual(
+            client.reconnectFailureCount,
+            1,
+            "stop must leave the exhausted count in place until start()"
+        )
         client.start()
-        let deadline = Date().addingTimeInterval(0.2)
+        // start() resets asynchronously; poll immediately so a new failed connect
+        // cannot hide the reset window.
+        let deadline = Date().addingTimeInterval(1.0)
         var sawReset = false
         while Date() < deadline {
             if client.reconnectFailureCount == 0 {
                 sawReset = true
                 break
             }
-            Thread.sleep(forTimeInterval: 0.01)
+            Thread.sleep(forTimeInterval: 0.001)
         }
         XCTAssertTrue(sawReset, "explicit restart must reset MQTT retry count")
     }
