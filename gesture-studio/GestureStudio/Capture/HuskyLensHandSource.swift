@@ -40,6 +40,8 @@ public final class HuskyLensHandSource: @unchecked Sendable {
     public let mailbox = HandFrameMailbox()
     public var viewSize = Vec2(1280, 800)
     public var mirrored = true
+    /// Same turn as the video, so keypoints line up with the turned picture.
+    public var rotation: VideoRotation = .none
 
     /// Polled by the display loop — no MainActor hop per message.
     public private(set) var connectionStatus: String = "idle"
@@ -190,17 +192,19 @@ public final class HuskyLensHandSource: @unchecked Sendable {
         }
         lastTimestamp = now
 
+        let turned = rotation.outputSize(width: Int(config.videoWidth), height: Int(config.videoHeight))
+        let turnedSize = Vec2(Double(turned.width), Double(turned.height))
         let observations = message.hands.map { hand -> ObservedHand in
-            var joints = hand.joints
-            if mirrored {
-                joints = MirrorMapping.mirrorJoints(joints, width: config.videoWidth)
-            }
-            let mapped = joints.map {
-                PreviewMapping.captureDevicePointToView(
-                    Vec2($0.x / config.videoWidth, $0.y / config.videoHeight),
-                    videoSize: Vec2(config.videoWidth, config.videoHeight),
+            let mapped = hand.joints.map { joint -> Vec2 in
+                // Normalize, turn like the picture, then mirror like the display.
+                let n = rotation.rotateNormalized(
+                    Vec2(joint.x / config.videoWidth, joint.y / config.videoHeight)
+                )
+                return PreviewMapping.captureDevicePointToView(
+                    n,
+                    videoSize: turnedSize,
                     viewSize: viewSize,
-                    mirrored: false
+                    mirrored: mirrored
                 )
             }
             // Extrapolate tips slightly for pluck detection (<= 50 ms).

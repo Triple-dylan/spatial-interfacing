@@ -175,7 +175,18 @@ struct ContentView: View {
                 .frame(maxWidth: 200)
             }
 
-            Text("· 1 strings · 2 x-ray · C clear · M mirror · S scale (\(controller.scaleName.rawValue)) · D debug · P perf")
+            if controller.showsPixelPreview {
+                Button {
+                    controller.rotateVideo()
+                } label: {
+                    Label("Rotate \(controller.rotation.degrees)°", systemImage: "rotate.right")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            Text("· 1 strings · 2 x-ray · C clear · R rotate · M mirror · S scale (\(controller.scaleName.rawValue)) · D debug · P perf")
                 .font(.system(size: 11))
                 .foregroundStyle(.white.opacity(0.85))
         }
@@ -195,6 +206,7 @@ struct ContentView: View {
         case "1": controller.selectTool(.strings)
         case "2": controller.selectTool(.xray)
         case "c": controller.clearBoard()
+        case "r": controller.rotateVideo()
         default: break
         }
     }

@@ -183,6 +183,7 @@ public enum FFmpegLifecycle {
         input: InputKind,
         width: Int = 1280,
         height: Int = 720,
+        rotation: VideoRotation = .none,
         softwareThreads: Int = 2,
         networkTimeoutUs: Int = 3_000_000
     ) -> [String] {
@@ -207,11 +208,15 @@ public enum FFmpegLifecycle {
                 "-i", url.path,
             ]
         }
+        args += ["-an"]
+        if let filter = rotation.ffmpegFilter {
+            args += ["-vf", filter]
+        }
+        let out = rotation.outputSize(width: width, height: height)
         args += [
-            "-an",
             "-f", "rawvideo",
             "-pix_fmt", "bgra",
-            "-s", "\(width)x\(height)",
+            "-s", "\(out.width)x\(out.height)",
             "pipe:1",
         ]
         return args
