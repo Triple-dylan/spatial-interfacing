@@ -146,6 +146,9 @@ final class PinchHysteresisNoiseTests: XCTestCase {
         XCTAssertTrue(r2.pinching)
         XCTAssertTrue(r2.started)
 
+        // Letting go takes 3 frames in a row past the release threshold.
+        XCTAssertTrue(tracker.update(rawJoints: open, dt: 0.033).pinching)
+        XCTAssertTrue(tracker.update(rawJoints: open, dt: 0.033).pinching)
         let r3 = tracker.update(rawJoints: open, dt: 0.033)
         XCTAssertFalse(r3.pinching)
         XCTAssertTrue(r3.ended)
