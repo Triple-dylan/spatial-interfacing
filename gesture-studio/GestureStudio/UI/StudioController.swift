@@ -31,6 +31,9 @@ public final class StudioController: ObservableObject {
     /// X-ray picture for each window id (the draft window uses -1).
     @Published public var xrayImages: [Int: CGImage] = [:]
     @Published public var tool: BoardTool = .strings
+    /// How the HuskyLens picture is turned; remembered between launches.
+    @Published public private(set) var rotation: VideoRotation =
+        VideoRotation(rawValue: UserDefaults.standard.integer(forKey: "videoRotation")) ?? .none
     /// Hand frames per second reaching the gestures (shown in debug view).
     @Published public var trackingFPS: Int = 0
     private var handFrameTimes: [CFTimeInterval] = []
@@ -207,6 +210,8 @@ public final class StudioController: ObservableObject {
         pipeline.mirrored = mirrored
         pipeline.viewSize = session.viewSize
         pixelStore.setMirrored(mirrored)
+        videoSource.setRotation(rotation)
+        huskyHands.rotation = rotation
 
         visionOnVideo.set(inputMode == .huskyLensVision)
         switch inputMode {
@@ -338,6 +343,15 @@ public final class StudioController: ObservableObject {
         } catch {
             StudioLogger.shared.logEvent("device_select_failed \(error.localizedDescription)")
         }
+    }
+
+    /// Turn the camera picture another 90° clockwise (and its hand points with it).
+    public func rotateVideo() {
+        rotation = rotation.next
+        UserDefaults.standard.set(rotation.rawValue, forKey: "videoRotation")
+        guard showsPixelPreview, bootstrapped else { return }
+        stopCurrentInput()
+        Task { await startCurrentInput() }
     }
 
     public func toggleMirror() {

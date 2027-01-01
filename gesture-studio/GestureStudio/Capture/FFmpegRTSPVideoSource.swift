@@ -39,6 +39,12 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
     public let childRecordURL: URL
     public let frameSlot = LatestOnlySlot<CMSampleBuffer>()
     public private(set) var lastError: String?
+    /// How the picture is turned (applied by ffmpeg on the next start).
+    public private(set) var rotation: VideoRotation = .none
+    /// Size of the frames the current child writes.
+    private var frameW = FFmpegRTSPVideoSource.frameWidth
+    private var frameH = FFmpegRTSPVideoSource.frameHeight
+    private var poolSize: (Int, Int)?
     /// Plain setup steps while the camera's stream is off or unreachable; nil once video flows.
     public private(set) var setupHint: String?
     public private(set) var activeChildPID: Int32?
@@ -82,6 +88,11 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
         self.killGraceSeconds = killGraceSeconds
         self.maxReconnectFailures = maxReconnectFailures
         self.reconnect = ReconnectPolicy(maxFailures: maxReconnectFailures)
+    }
+
+    /// Takes effect the next time the video starts.
+    public func setRotation(_ newRotation: VideoRotation) {
+        lifecycle.sync { rotation = newRotation }
     }
 
     public func setInput(_ kind: FFmpegLifecycle.InputKind) {
@@ -164,7 +175,10 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
         _ = FFmpegLifecycle.killRecordedChild(recordURL: childRecordURL, signal: SIGKILL)
         FFmpegLifecycle.clearChildRecord(at: childRecordURL)
 
-        let args = FFmpegLifecycle.ffmpegArguments(input: input)
+        let out = rotation.outputSize(width: Self.frameWidth, height: Self.frameHeight)
+        frameW = out.width
+        frameH = out.height
+        let args = FFmpegLifecycle.ffmpegArguments(input: input, rotation: rotation)
         precondition(
             !FFmpegLifecycle.argumentsContainHardwareAccel(args),
             "ffmpeg must not use VideoToolbox hwaccel"
@@ -468,7 +482,8 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
     // MARK: - Read / decode
 
     private func readLoop(generation gen: UInt64, handle: FileHandle) {
-        let frameSize = Self.frameByteCount
+        let (width, height) = lifecycle.sync { (frameW, frameH) }
+        let frameSize = width * height * Self.bytesPerPixel
         var localLeftover = Data()
         while true {
             let snapshot: (active: Bool, stallMs: Int32) = lifecycle.sync {
@@ -514,7 +529,7 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
                     guard self.generation == gen else { return }
                     self.leftover = leftoverCopy
                 }
-                if let pb = copyIntoPooledPixelBuffer(frameData),
+                if let pb = copyIntoPooledPixelBuffer(frameData, width: width, height: height),
                    let sb = makeSampleBuffer(from: pb) {
                     frameSlot.store(sb)
                     lifecycle.async {
@@ -559,15 +574,17 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
     }
 
     private func ensurePixelBufferPool() {
-        if pixelBufferPool != nil { return }
+        if pixelBufferPool != nil, let size = poolSize, size == (frameW, frameH) { return }
+        pixelBufferPool = nil
+        poolSize = (frameW, frameH)
         let poolAttrs: [CFString: Any] = [
             kCVPixelBufferPoolMinimumBufferCountKey: 6,
         ]
         let pbAttrs: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey: Self.frameWidth,
-            kCVPixelBufferHeightKey: Self.frameHeight,
-            kCVPixelBufferBytesPerRowAlignmentKey: Self.frameWidth * Self.bytesPerPixel,
+            kCVPixelBufferWidthKey: frameW,
+            kCVPixelBufferHeightKey: frameH,
+            kCVPixelBufferBytesPerRowAlignmentKey: frameW * Self.bytesPerPixel,
             kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
             kCVPixelBufferCGImageCompatibilityKey: true,
             kCVPixelBufferCGBitmapContextCompatibilityKey: true,
@@ -584,9 +601,9 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
         }
     }
 
-    private func copyIntoPooledPixelBuffer(_ data: Data.SubSequence) -> CVPixelBuffer? {
+    private func copyIntoPooledPixelBuffer(_ data: Data.SubSequence, width: Int, height: Int) -> CVPixelBuffer? {
         var pb: CVPixelBuffer?
-        if let pool = pixelBufferPool {
+        if let pool = pixelBufferPool, let size = poolSize, size == (width, height) {
             let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pb)
             if status != kCVReturnSuccess {
                 pb = nil
@@ -598,8 +615,8 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
             ]
             CVPixelBufferCreate(
                 kCFAllocatorDefault,
-                Self.frameWidth,
-                Self.frameHeight,
+                width,
+                height,
                 kCVPixelFormatType_32BGRA,
                 attrs as CFDictionary,
                 &pb
@@ -612,15 +629,12 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
         let rowBytes = CVPixelBufferGetBytesPerRow(pb)
         data.withUnsafeBytes { raw in
             guard let src = raw.baseAddress else { return }
-            if rowBytes == Self.frameWidth * Self.bytesPerPixel {
-                memcpy(base, src, Self.frameByteCount)
+            let srcRow = width * Self.bytesPerPixel
+            if rowBytes == srcRow {
+                memcpy(base, src, srcRow * height)
             } else {
-                for y in 0..<Self.frameHeight {
-                    memcpy(
-                        base.advanced(by: y * rowBytes),
-                        src.advanced(by: y * Self.frameWidth * Self.bytesPerPixel),
-                        Self.frameWidth * Self.bytesPerPixel
-                    )
+                for y in 0..<height {
+                    memcpy(base.advanced(by: y * rowBytes), src.advanced(by: y * srcRow), srcRow)
                 }
             }
         }
