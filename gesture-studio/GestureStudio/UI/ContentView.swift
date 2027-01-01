@@ -1,0 +1,191 @@
+import AppKit
+import AVFoundation
+import SwiftUI
+
+struct ContentView: View {
+    @EnvironmentObject private var controller: StudioController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var keyMonitor: Any?
+
+    var body: some View {
+        ZStack {
+            if controller.singletonBlocked {
+                blockedBody
+            } else {
+                switch controller.inputMode {
+                case .huskyLens, .replay, .devFile:
+                    studioBody
+                case .faceTimeVision:
+                    switch controller.cameraAccess {
+                    case .authorized:
+                        studioBody
+                    case .notDetermined:
+                        ProgressView("Requesting camera…")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(Color.black)
+                    case .denied, .restricted, .unavailable:
+                        CameraDeniedView(
+                            access: controller.cameraAccess,
+                            onOpenSettings: { controller.openCameraSettings() },
+                            onRetry: {
+                                Task { await controller.retryCameraAccess() }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        .background(Color.black)
+        .task {
+            controller.session.windows.reduceMotion = reduceMotion
+            guard !RuntimeContext.isRunningTests else {
+                controller.cameraAccess = .authorized
+                return
+            }
+            await controller.bootstrap()
+        }
+        .onAppear {
+            guard keyMonitor == nil else { return }
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                handleKey(event)
+                return event
+            }
+        }
+        .onDisappear {
+            if let keyMonitor {
+                NSEvent.removeMonitor(keyMonitor)
+                self.keyMonitor = nil
+            }
+        }
+    }
+
+    private var blockedBody: some View {
+        VStack(spacing: 12) {
+            Text(controller.fatalInputError ?? "Another Gesture Studio instance is already running.")
+                .font(.system(size: 14, design: .monospaced))
+                .foregroundStyle(.red.opacity(0.95))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black)
+    }
+
+    private var studioBody: some View {
+        GeometryReader { geo in
+            ZStack {
+                if controller.showsPixelPreview {
+                    PixelBufferPreviewView(store: controller.pixelStore)
+                        .allowsHitTesting(false)
+                } else {
+                    CameraPreviewView(previewLayer: controller.previewLayer)
+                        .allowsHitTesting(false)
+                }
+
+                GestureOverlayView()
+                    .allowsHitTesting(false)
+
+                VStack {
+                    if controller.hintVisible {
+                        hintPill
+                            .padding(.top, 24)
+                    }
+                    if let fatal = controller.fatalInputError {
+                        Text(fatal)
+                            .font(.system(size: 13, design: .monospaced))
+                            .foregroundStyle(.red.opacity(0.95))
+                            .padding(.horizontal, 16)
+                            .padding(.top, 12)
+                            .multilineTextAlignment(.center)
+                    } else if (controller.inputMode == .huskyLens || controller.inputMode == .devFile),
+                              !controller.connectionStatus.isEmpty,
+                              controller.connectionStatus != "connack",
+                              controller.connectionStatus != "connected" {
+                        Text(controller.connectionStatus)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(.yellow.opacity(0.9))
+                            .padding(.top, 8)
+                    }
+                    Spacer()
+                    HStack(alignment: .bottom) {
+                        if controller.showPerf {
+                            Text(controller.perfText)
+                                .font(.system(size: 11, design: .monospaced))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(.black.opacity(0.55), in: Capsule())
+                                .foregroundStyle(.white)
+                        }
+                        Spacer()
+                        if !controller.singletonBlocked {
+                            footerPill
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+            .onAppear { controller.updateViewSize(geo.size) }
+            .onChange(of: geo.size) { _, newSize in
+                controller.updateViewSize(newSize)
+            }
+        }
+    }
+
+    private var hintPill: some View {
+        Text("pinch index + thumb, stretch, release to make a string · pinch four fingers and spread for an X-ray window")
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.white.opacity(0.92))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.black.opacity(0.5), in: Capsule())
+            .padding(.horizontal, 24)
+            .multilineTextAlignment(.center)
+    }
+
+    private var footerPill: some View {
+        HStack(spacing: 8) {
+            Picker("Source", selection: Binding(
+                get: { controller.inputMode },
+                set: { controller.setInputMode($0) }
+            )) {
+                ForEach(InputSourceMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .labelsHidden()
+            .frame(maxWidth: 260)
+
+            if controller.inputMode == .faceTimeVision {
+                Picker("", selection: Binding(
+                    get: { controller.selectedDeviceID },
+                    set: { controller.selectDevice(id: $0) }
+                )) {
+                    ForEach(controller.devices, id: \.uniqueID) { device in
+                        Text(device.localizedName).tag(device.uniqueID)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 200)
+            }
+
+            Text("· M mirror · S scale (\(controller.scaleName.rawValue)) · D debug · P perf")
+                .font(.system(size: 11))
+                .foregroundStyle(.white.opacity(0.85))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(.black.opacity(0.55), in: Capsule())
+    }
+
+    private func handleKey(_ event: NSEvent) {
+        guard !controller.singletonBlocked else { return }
+        guard let chars = event.charactersIgnoringModifiers?.lowercased() else { return }
+        switch chars {
+        case "m": controller.toggleMirror()
+        case "s": controller.cycleScale()
+        case "d": controller.showDebugJoints.toggle()
+        case "p": controller.showPerf.toggle()
+        default: break
+        }
+    }
+}

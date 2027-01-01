@@ -1,0 +1,550 @@
+import AppKit
+import AVFoundation
+import Combine
+import CoreVideo
+import Darwin
+import Foundation
+import QuartzCore
+import SwiftUI
+
+@MainActor
+public final class StudioController: ObservableObject {
+    @Published public var cameraName: String = "HuskyLens 2"
+    @Published public var devices: [AVCaptureDevice] = []
+    @Published public var selectedDeviceID: String = ""
+    @Published public var inputMode: InputSourceMode = .huskyLens
+    @Published public var mirrored = true
+    @Published public var showDebugJoints = false
+    @Published public var showPerf = false
+    @Published public var cameraAccess: CameraAccess = .notDetermined
+    @Published public var connectionStatus: String = "idle"
+    @Published public var hintVisible = true
+    @Published public var liveNote = ""
+    @Published public var scaleName: ScaleName = .pentatonic
+    @Published public var tracks: [HandTrack] = []
+    @Published public var strings: [HarpString] = []
+    @Published public var windows: [XRayWindowModel] = []
+    @Published public var trashHot = false
+    @Published public var draftString: StringDraft?
+    @Published public var draftWindow: WindowDraft?
+    @Published public var perfText = ""
+    @Published public var fatalInputError: String?
+    @Published public var singletonBlocked = false
+
+    public let visionFrameSource = AVCaptureFrameSource()
+    public let pipeline = HandPosePipeline()
+    public let huskyHands = HuskyLensHandSource()
+    public let videoSource = FFmpegRTSPVideoSource()
+    public let pixelStore = SampleBufferStore()
+    public let pluckEngine = PluckEngine()
+    public var session = StudioSession()
+    public var replaySource: JSONLReplaySource?
+    public let singletonLock = FFmpegLifecycle.SingletonLock()
+
+    public var previewLayer: AVCaptureVideoPreviewLayer? {
+        inputMode == .faceTimeVision ? visionFrameSource.previewLayer : nil
+    }
+
+    public var showsPixelPreview: Bool {
+        switch inputMode {
+        case .huskyLens, .replay, .devFile: return true
+        case .faceTimeVision: return false
+        }
+    }
+
+    private var displayLink: CVDisplayLink?
+    private var visionTimes: [Double] = []
+    private var cameraFrameTimes: [TimeInterval] = []
+    private var overlayFrameTimes: [TimeInterval] = []
+    private var lastOverlayTime: TimeInterval = 0
+    private var frameTimingMs: [Double] = []
+    private var videoFrameCounter: Int = 0
+    private var bootstrapped = false
+    private var didShutdown = false
+
+    /// Coalesce CVDisplayLink → main: at most one pending tick.
+    nonisolated(unsafe) private let tickPending = AtomicBool()
+
+    private var perfTimer: DispatchSourceTimer?
+    private let perfQueue = DispatchQueue(label: "com.dylandahl.gesturestudio.perf")
+    private var cachedCPU: Double = 0
+    private var cachedThreads: Int = 0
+    private var cachedFFmpegChildren: Int = 0
+
+    public init() {
+        visionFrameSource.delegate = self
+        videoSource.delegate = self
+        videoSource.sampleDelegate = self
+        pipeline.onVisionMs = { [weak self] ms in
+            DispatchQueue.main.async {
+                self?.visionTimes.append(ms)
+                if let self, self.visionTimes.count > 120 {
+                    self.visionTimes.removeFirst(self.visionTimes.count - 120)
+                }
+            }
+        }
+        refreshDevices()
+        cameraAccess = CameraPermission.currentAccess()
+    }
+
+    /// Retry FaceTime permission after the user flips System Settings.
+    /// Unlike `bootstrap()`, this still re-checks access once already bootstrapped.
+    public func retryCameraAccess() async {
+        guard !singletonBlocked else { return }
+        guard !didShutdown else { return }
+        cameraAccess = CameraPermission.currentAccess()
+        if cameraAccess == .notDetermined {
+            let ok = await CameraPermission.requestAccess()
+            cameraAccess = ok ? .authorized : .denied
+        } else {
+            cameraAccess = CameraPermission.currentAccess()
+        }
+        guard cameraAccess == .authorized else { return }
+        if bootstrapped {
+            await startCurrentInput()
+        } else {
+            await bootstrap()
+        }
+    }
+
+    /// Idempotent bootstrap — safe if `.task` / retry fire more than once.
+    public func bootstrap() async {
+        guard !bootstrapped else { return }
+        guard !didShutdown else { return }
+
+        if !RuntimeContext.isRunningTests {
+            if !singletonLock.acquire() {
+                singletonBlocked = true
+                fatalInputError = "Another Gesture Studio instance is already running."
+                connectionStatus = fatalInputError ?? "singleton lock failed"
+                StudioLogger.shared.logEvent("singleton_lock_failed")
+                bootstrapped = true
+                return
+            }
+            // Kill only our previously recorded child — off the main actor.
+            let recordURL = FFmpegLifecycle.defaultChildRecordURL
+            let killed = await Task.detached(priority: .utility) {
+                FFmpegLifecycle.killRecordedChild(recordURL: recordURL, signal: SIGKILL)
+            }.value
+            if let killed {
+                StudioLogger.shared.logEvent("killed_recorded_ffmpeg pid=\(killed)")
+            }
+        }
+
+        do {
+            try pluckEngine.start()
+        } catch {
+            StudioLogger.shared.logEvent("audio_start_failed \(error.localizedDescription)")
+        }
+        startDisplayLoop()
+        startPerfSampler()
+        bootstrapped = true
+        await startCurrentInput()
+    }
+
+    public func shutdown() {
+        guard !didShutdown else { return }
+        didShutdown = true
+        stopDisplayLoop()
+        stopPerfSampler()
+        stopCurrentInput()
+        // Wait for ffmpeg to die before releasing the singleton lock.
+        videoSource.stopAndWaitForChild()
+        singletonLock.release()
+        bootstrapped = false
+    }
+
+    public func setInputMode(_ mode: InputSourceMode) {
+        guard !singletonBlocked else { return }
+        guard mode != inputMode else { return }
+        stopCurrentInput()
+        inputMode = mode
+        Task { await startCurrentInput() }
+    }
+
+    private func stopCurrentInput() {
+        visionFrameSource.stop()
+        videoSource.stop()
+        huskyHands.stop()
+        replaySource?.stop()
+        pipeline.reset()
+        pixelStore.clear()
+        connectionStatus = "stopped"
+    }
+
+    private func startCurrentInput() async {
+        guard !singletonBlocked else { return }
+        fatalInputError = nil
+        huskyHands.viewSize = session.viewSize
+        huskyHands.mirrored = mirrored
+        pipeline.mirrored = mirrored
+        pipeline.viewSize = session.viewSize
+        pixelStore.setMirrored(mirrored)
+
+        switch inputMode {
+        case .huskyLens:
+            cameraAccess = .authorized
+            cameraName = "HuskyLens 2"
+            connectionStatus = "starting huskylens"
+            videoSource.setInput(.rtsp(FFmpegRTSPVideoSource.defaultURL))
+            huskyHands.start()
+            do {
+                try videoSource.start()
+                videoSource.setMirrored(mirrored)
+            } catch {
+                fatalInputError = error.localizedDescription
+                connectionStatus = "video: \(error.localizedDescription)"
+                StudioLogger.shared.logEvent("husky_video_failed \(error.localizedDescription)")
+            }
+        case .devFile:
+            cameraAccess = .authorized
+            guard let url = devFileURL() else {
+                fatalInputError = "Set GESTURE_STUDIO_VIDEO to a .mp4 / .h264 file"
+                connectionStatus = fatalInputError ?? ""
+                cameraName = "Dev File"
+                return
+            }
+            cameraName = "Dev File \(url.lastPathComponent)"
+            connectionStatus = "dev file"
+            videoSource.setInput(.file(url))
+            if let replay = optionalReplayURL() {
+                let source = JSONLReplaySource(url: replay, handSource: huskyHands)
+                replaySource = source
+                try? source.start()
+            }
+            do {
+                try videoSource.start()
+                videoSource.setMirrored(mirrored)
+            } catch {
+                fatalInputError = error.localizedDescription
+                connectionStatus = "video: \(error.localizedDescription)"
+            }
+        case .faceTimeVision:
+            cameraAccess = CameraPermission.currentAccess()
+            if cameraAccess == .notDetermined {
+                let ok = await CameraPermission.requestAccess()
+                cameraAccess = ok ? .authorized : .denied
+            } else {
+                cameraAccess = CameraPermission.currentAccess()
+            }
+            guard cameraAccess == .authorized else { return }
+            refreshDevices()
+            do {
+                try visionFrameSource.start()
+                visionFrameSource.setMirrored(mirrored)
+                cameraName = visionFrameSource.deviceName
+                selectedDeviceID = visionFrameSource.deviceID
+                connectionStatus = "facetime vision"
+            } catch {
+                if CameraPermission.currentAccess() != .authorized {
+                    cameraAccess = CameraPermission.currentAccess()
+                }
+                connectionStatus = "camera failed"
+            }
+        case .replay:
+            cameraAccess = .authorized
+            cameraName = "JSONL Replay"
+            connectionStatus = "replay"
+            let url = replayURL()
+            let replay = JSONLReplaySource(url: url, handSource: huskyHands)
+            replaySource = replay
+            do {
+                try replay.start()
+            } catch {
+                connectionStatus = "replay: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func replayURL() -> URL {
+        if let env = ProcessInfo.processInfo.environment["GESTURE_STUDIO_REPLAY"],
+           !env.isEmpty {
+            return URL(fileURLWithPath: env)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/GestureStudio/replay.jsonl")
+    }
+
+    private func optionalReplayURL() -> URL? {
+        if let env = ProcessInfo.processInfo.environment["GESTURE_STUDIO_REPLAY"],
+           !env.isEmpty,
+           FileManager.default.fileExists(atPath: env) {
+            return URL(fileURLWithPath: env)
+        }
+        return nil
+    }
+
+    private func devFileURL() -> URL? {
+        if let env = ProcessInfo.processInfo.environment["GESTURE_STUDIO_VIDEO"],
+           !env.isEmpty,
+           FileManager.default.fileExists(atPath: env) {
+            return URL(fileURLWithPath: env)
+        }
+        return nil
+    }
+
+    public func refreshDevices() {
+        devices = AVCaptureFrameSource.availableDevices()
+    }
+
+    public func selectDevice(id: String) {
+        guard inputMode == .faceTimeVision else { return }
+        guard let device = devices.first(where: { $0.uniqueID == id }) else { return }
+        do {
+            try visionFrameSource.selectDevice(device)
+            selectedDeviceID = id
+            cameraName = device.localizedName
+        } catch {
+            StudioLogger.shared.logEvent("device_select_failed \(error.localizedDescription)")
+        }
+    }
+
+    public func toggleMirror() {
+        mirrored.toggle()
+        visionFrameSource.setMirrored(mirrored)
+        videoSource.setMirrored(mirrored)
+        huskyHands.setMirrored(mirrored)
+        pipeline.mirrored = mirrored
+        pixelStore.setMirrored(mirrored)
+    }
+
+    public func cycleScale() {
+        scaleName = session.strings.cycleScale()
+        strings = session.strings.strings
+    }
+
+    public func openCameraSettings() {
+        CameraPermission.openSystemSettingsCamera()
+    }
+
+    public func updateViewSize(_ size: CGSize) {
+        let v = Vec2(Double(size.width), Double(size.height))
+        session.resize(to: v)
+        pipeline.viewSize = v
+        huskyHands.viewSize = v
+    }
+
+    // MARK: - Display link (coalesced)
+
+    private func startDisplayLoop() {
+        guard displayLink == nil else { return }
+        var link: CVDisplayLink?
+        CVDisplayLinkCreateWithActiveCGDisplays(&link)
+        guard let link else { return }
+        displayLink = link
+        let callback: CVDisplayLinkOutputCallback = { _, _, _, _, _, context -> CVReturn in
+            let controller = Unmanaged<StudioController>.fromOpaque(context!).takeUnretainedValue()
+            if controller.tickPending.testAndSet() {
+                DispatchQueue.main.async {
+                    controller.tickPending.clear()
+                    controller.tickOverlay()
+                }
+            }
+            return kCVReturnSuccess
+        }
+        CVDisplayLinkSetOutputCallback(link, callback, Unmanaged.passUnretained(self).toOpaque())
+        CVDisplayLinkStart(link)
+    }
+
+    private func stopDisplayLoop() {
+        if let displayLink {
+            CVDisplayLinkStop(displayLink)
+        }
+        displayLink = nil
+        tickPending.clear()
+    }
+
+    private func tickOverlay() {
+        let now = CACurrentMediaTime()
+        if lastOverlayTime > 0 {
+            overlayFrameTimes.append(now)
+            overlayFrameTimes = overlayFrameTimes.filter { now - $0 < 1.0 }
+            frameTimingMs.append((now - lastOverlayTime) * 1000)
+            if frameTimingMs.count > 120 {
+                frameTimingMs.removeFirst(frameTimingMs.count - 120)
+            }
+        }
+        lastOverlayTime = now
+
+        if showsPixelPreview, let sample = videoSource.takeLatestSample() {
+            pixelStore.enqueue(sample)
+            videoFrameCounter &+= 1
+            cameraFrameTimes.append(now)
+        }
+
+        if inputMode == .huskyLens || inputMode == .devFile {
+            let status = huskyHands.currentStatus()
+            if status != connectionStatus,
+               fatalInputError == nil,
+               videoSource.lastError == nil {
+                connectionStatus = status
+            }
+            if let err = videoSource.lastError, status.contains("failed after") || err.contains("failed after") {
+                fatalInputError = err
+                connectionStatus = err
+            }
+            if status.contains("failed after") {
+                fatalInputError = status
+            }
+        }
+
+        let mailbox = activeMailbox()
+        if let frame = mailbox.consumeForGestures() {
+            let events = session.process(frame)
+            applySessionState()
+            for event in events {
+                StudioLogger.shared.logGesture(event)
+                if case let .pluck(_, freq, _, _) = event {
+                    pluckEngine.pluck(frequency: freq, detectedAt: now)
+                }
+            }
+        } else if let peek = mailbox.peek() {
+            tracks = peek.tracks
+        }
+
+        updatePerfHUD(now: now)
+    }
+
+    private func activeMailbox() -> HandFrameMailbox {
+        switch inputMode {
+        case .huskyLens, .replay, .devFile:
+            return huskyHands.mailbox
+        case .faceTimeVision:
+            return pipeline.mailbox
+        }
+    }
+
+    private func applySessionState() {
+        strings = session.strings.strings
+        windows = session.windows.windows
+        trashHot = session.strings.trashHot || session.windows.trashHot
+        draftString = session.strings.draft
+        draftWindow = session.windows.draft
+        liveNote = session.strings.liveNote
+        hintVisible = session.strings.hintVisible
+        tracks = session.handTracker.tracks
+        if let peek = activeMailbox().peek() {
+            tracks = peek.tracks
+        }
+    }
+
+    // MARK: - Perf (background, every 2s)
+
+    private func startPerfSampler() {
+        stopPerfSampler()
+        let timer = DispatchSource.makeTimerSource(queue: perfQueue)
+        timer.schedule(deadline: .now() + 2.0, repeating: 2.0)
+        timer.setEventHandler { [weak self] in
+            let cpu = ProcessMetrics.appCPUPercent()
+            let threads = ProcessMetrics.threadCount()
+            let kids = FFmpegLifecycle.recordedChildAliveCount()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.cachedCPU = cpu
+                self.cachedThreads = threads
+                self.cachedFFmpegChildren = kids
+                self.writePerfSample()
+            }
+        }
+        timer.resume()
+        perfTimer = timer
+    }
+
+    private func stopPerfSampler() {
+        perfTimer?.cancel()
+        perfTimer = nil
+    }
+
+    private func updatePerfHUD(now: TimeInterval) {
+        cameraFrameTimes = cameraFrameTimes.filter { now - $0 < 1.0 }
+        let camFPS = Double(cameraFrameTimes.count)
+        let kpMsgs: Double
+        switch inputMode {
+        case .huskyLens, .replay, .devFile:
+            kpMsgs = huskyHands.keypointMessagesPerSecond(now: now)
+        case .faceTimeVision:
+            kpMsgs = 0
+        }
+        let frameP50 = percentile(frameTimingMs.sorted(), 0.50)
+        if showPerf {
+            let pluck = pluckEngine.lastPluckLatencyMs.map { String(format: "%.1fms", $0) } ?? "n/a"
+            perfText = String(
+                format: "kp %.0f/s  video %.0f  cpu %.0f%%  thr %d  ffmpeg %d  frame p50 %.1f  pluck %@",
+                kpMsgs, camFPS, cachedCPU, cachedThreads, cachedFFmpegChildren, frameP50, pluck
+            )
+        }
+    }
+
+    private func writePerfSample() {
+        let now = CACurrentMediaTime()
+        cameraFrameTimes = cameraFrameTimes.filter { now - $0 < 1.0 }
+        let camFPS = Double(cameraFrameTimes.count)
+        let kpMsgs: Double
+        switch inputMode {
+        case .huskyLens, .replay, .devFile:
+            kpMsgs = huskyHands.keypointMessagesPerSecond(now: now)
+        case .faceTimeVision:
+            kpMsgs = 0
+        }
+        let overlayFPS = Double(overlayFrameTimes.filter { now - $0 < 1.0 }.count)
+        let sorted = visionTimes.sorted()
+        let timingSorted = frameTimingMs.sorted()
+        StudioLogger.shared.maybeWritePerf(
+            keypointMsgsPerSec: kpMsgs,
+            cameraFPS: camFPS,
+            frameTimingP50: percentile(timingSorted, 0.50),
+            frameTimingP95: percentile(timingSorted, 0.95),
+            visionP50: percentile(sorted, 0.50),
+            visionP95: percentile(sorted, 0.95),
+            overlayFPS: overlayFPS,
+            pluckLatencyMs: pluckEngine.lastPluckLatencyMs,
+            appCPUPercent: cachedCPU,
+            threadCount: cachedThreads,
+            ffmpegChildCount: cachedFFmpegChildren
+        )
+    }
+
+    private func percentile(_ sorted: [Double], _ p: Double) -> Double {
+        guard !sorted.isEmpty else { return 0 }
+        let idx = min(sorted.count - 1, max(0, Int(Double(sorted.count - 1) * p)))
+        return sorted[idx]
+    }
+}
+
+extension StudioController: FrameSourceDelegate {
+    public nonisolated func frameSource(
+        _ source: FrameSource,
+        didOutput sampleBuffer: CMSampleBuffer,
+        orientation: CGImagePropertyOrientation
+    ) {
+        if source is AVCaptureFrameSource {
+            pipeline.process(sampleBuffer: sampleBuffer, orientation: orientation)
+            let t = CACurrentMediaTime()
+            DispatchQueue.main.async {
+                self.cameraFrameTimes.append(t)
+            }
+        }
+    }
+
+    public nonisolated func frameSource(_ source: FrameSource, didFail error: Error) {
+        let message = error.localizedDescription
+        DispatchQueue.main.async {
+            StudioLogger.shared.logEvent("frame_source_error \(message)")
+            self.connectionStatus = message
+            if message.contains("failed after") {
+                self.fatalInputError = message
+            }
+        }
+    }
+}
+
+extension StudioController: SampleBufferFrameDelegate {
+    public nonisolated func videoSource(
+        _ source: FFmpegRTSPVideoSource,
+        didOutput sampleBuffer: CMSampleBuffer,
+        mirrored: Bool
+    ) {
+        _ = sampleBuffer
+        _ = mirrored
+    }
+}

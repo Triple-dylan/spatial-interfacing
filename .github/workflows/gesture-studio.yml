@@ -1,0 +1,48 @@
+name: Gesture Studio
+
+on:
+  push:
+    paths:
+      - "gesture-studio/**"
+      - ".github/workflows/gesture-studio.yml"
+  pull_request:
+    paths:
+      - "gesture-studio/**"
+      - ".github/workflows/gesture-studio.yml"
+
+jobs:
+  test-and-build:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: gesture-studio
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Unit tests
+        run: |
+          xcodebuild \
+            -project GestureStudio.xcodeproj \
+            -scheme GestureStudio \
+            -configuration Debug \
+            -derivedDataPath ./build \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            test
+
+      - name: Build app
+        run: |
+          xcodebuild \
+            -project GestureStudio.xcodeproj \
+            -scheme GestureStudio \
+            -configuration Debug \
+            -derivedDataPath ./build \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            build

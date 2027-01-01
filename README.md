@@ -4,10 +4,15 @@ Dylan Dahl’s spatial interfacing projects — umbrella for camera, gesture, an
 
 ## Stages
 
-1. **HuskyLens gesture app** — HuskyLens 2 hand tracking + Mac HUD/harp UI (`huskylens-hud-harp/`)
-2. **Projector mapping** — projector + 3D mapping (later)
-3. **Blend** — combine gesture UI with projection into one spatial interface
+1. **HuskyLens gesture app** — discovery build (`huskylens-hud-harp/`)
+2. **Gesture Studio** — native macOS Vision + AVFoundation app (`gesture-studio/`)
+3. **Projector mapping** — projector + 3D mapping (later)
+4. **Blend** — combine gesture UI with projection into one spatial interface
 
-## Stage 1
+## Gesture Studio (native)
 
-See [`huskylens-hud-harp/`](huskylens-hud-harp/) for the HuskyLens HUD Harp discovery build.
+```bash
+cd gesture-studio && ./run.sh
+```
+
+See [`gesture-studio/README.md`](gesture-studio/README.md).
