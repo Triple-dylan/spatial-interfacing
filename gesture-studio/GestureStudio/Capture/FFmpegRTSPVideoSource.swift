@@ -16,11 +16,9 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
     public static var frameByteCount: Int { frameWidth * frameHeight * bytesPerPixel }
     public static let stallTimeout: TimeInterval = 3.0
     public static let killGraceSeconds: TimeInterval = 2.0
-    /// Tests may lower these; production leaves them nil.
-    public static var stallTimeoutOverride: TimeInterval?
-    public static var killGraceOverride: TimeInterval?
-    public static var effectiveStallTimeout: TimeInterval { stallTimeoutOverride ?? stallTimeout }
-    public static var effectiveKillGrace: TimeInterval { killGraceOverride ?? killGraceSeconds }
+    /// Per-instance timeouts so tests can shorten them without global mutable state.
+    public var stallTimeout: TimeInterval
+    public var killGraceSeconds: TimeInterval
 
     public weak var delegate: FrameSourceDelegate?
     public weak var sampleDelegate: SampleBufferFrameDelegate?
@@ -62,11 +60,15 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
     public init(
         url: URL = FFmpegRTSPVideoSource.defaultURL,
         ffmpegPath: String = "/opt/homebrew/bin/ffmpeg",
-        childRecordURL: URL = FFmpegLifecycle.defaultChildRecordURL
+        childRecordURL: URL = FFmpegLifecycle.defaultChildRecordURL,
+        stallTimeout: TimeInterval = FFmpegRTSPVideoSource.stallTimeout,
+        killGraceSeconds: TimeInterval = FFmpegRTSPVideoSource.killGraceSeconds
     ) {
         self.input = .rtsp(url)
         self.ffmpegPath = ffmpegPath
         self.childRecordURL = childRecordURL
+        self.stallTimeout = stallTimeout
+        self.killGraceSeconds = killGraceSeconds
     }
 
     public func setInput(_ kind: FFmpegLifecycle.InputKind) {
@@ -232,8 +234,8 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
     private func checkStallLocked(generation gen: UInt64) {
         guard generation == gen, isRunning, !intentionalStop else { return }
         let now = CACurrentMediaTime()
-        if lastFrameAt > 0, now - lastFrameAt >= Self.effectiveStallTimeout {
-            lastError = "video stall: no frame for \(Int(Self.effectiveStallTimeout))s"
+        if lastFrameAt > 0, now - lastFrameAt >= stallTimeout {
+            lastError = "video stall: no frame for \(Int(stallTimeout))s"
             tearDownChildLocked(wait: true)
             handleFailureLocked(message: lastError ?? "video stall")
             return
@@ -269,7 +271,7 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
         if process.isRunning {
             process.terminate() // SIGTERM
             if wait {
-                let deadline = Date().addingTimeInterval(Self.effectiveKillGrace)
+                let deadline = Date().addingTimeInterval(killGraceSeconds)
                 while process.isRunning, Date() < deadline {
                     Thread.sleep(forTimeInterval: 0.05)
                 }
@@ -365,10 +367,13 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
         let frameSize = Self.frameByteCount
         var localLeftover = Data()
         while true {
-            let stillActive: Bool = lifecycle.sync {
-                generation == gen && isRunning && !intentionalStop
+            let snapshot: (active: Bool, stallMs: Int32) = lifecycle.sync {
+                (
+                    generation == gen && isRunning && !intentionalStop,
+                    Int32(stallTimeout * 1000)
+                )
             }
-            guard stillActive else { return }
+            guard snapshot.active else { return }
 
             autoreleasepool {
                 var chunk = localLeftover
@@ -377,7 +382,7 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
                     guard let more = Self.readWithTimeout(
                         handle: handle,
                         maxLength: frameSize - chunk.count,
-                        timeoutMs: Int32(Self.effectiveStallTimeout * 1000)
+                        timeoutMs: snapshot.stallMs
                     ) else {
                         lifecycle.async {
                             guard self.generation == gen, self.isRunning, !self.intentionalStop else { return }

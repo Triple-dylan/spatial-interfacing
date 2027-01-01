@@ -14,8 +14,6 @@ final class FFmpegChildLifecycleTests: XCTestCase {
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: fakeFFmpeg), "missing fake-ffmpeg")
         recordURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("gs-ffmpeg-record-\(UUID().uuidString).json")
-        FFmpegRTSPVideoSource.stallTimeoutOverride = 0.8
-        FFmpegRTSPVideoSource.killGraceOverride = 0.4
         setenv("FAKE_FFMPEG_FRAMES", "2", 1)
         setenv("FAKE_FFMPEG_HANG", "1", 1)
         setenv("FAKE_FFMPEG_STDERR_BYTES", "8192", 1)
@@ -24,18 +22,12 @@ final class FFmpegChildLifecycleTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        FFmpegRTSPVideoSource.stallTimeoutOverride = nil
-        FFmpegRTSPVideoSource.killGraceOverride = nil
         FFmpegLifecycle.clearChildRecord(at: recordURL)
         try super.tearDownWithError()
     }
 
     func testSingleChildAndCleanTeardownLeavesNoOrphan() throws {
-        let source = FFmpegRTSPVideoSource(
-            url: URL(string: "rtsp://192.168.88.1:8554/live")!,
-            ffmpegPath: fakeFFmpeg,
-            childRecordURL: recordURL
-        )
+        let source = makeSource()
         try source.start()
 
         let pid = waitForChildPID(source: source, timeout: 2)
@@ -57,10 +49,7 @@ final class FFmpegChildLifecycleTests: XCTestCase {
         setenv("FAKE_FFMPEG_STALL_AFTER", "1", 1)
         setenv("FAKE_FFMPEG_FRAMES", "5", 1)
 
-        let source = FFmpegRTSPVideoSource(
-            ffmpegPath: fakeFFmpeg,
-            childRecordURL: recordURL
-        )
+        let source = makeSource()
         var failures: [String] = []
         let delegate = FailRecorder { failures.append($0) }
         source.delegate = delegate
@@ -87,10 +76,7 @@ final class FFmpegChildLifecycleTests: XCTestCase {
         setenv("FAKE_FFMPEG_IGNORE_TERM", "1", 1)
         setenv("FAKE_FFMPEG_FRAMES", "1", 1)
 
-        let source = FFmpegRTSPVideoSource(
-            ffmpegPath: fakeFFmpeg,
-            childRecordURL: recordURL
-        )
+        let source = makeSource()
         try source.start()
         let pid = waitForChildPID(source: source, timeout: 2)
         XCTAssertNotNil(pid)
@@ -108,6 +94,16 @@ final class FFmpegChildLifecycleTests: XCTestCase {
     func testChildRecordRejectsWrongPathOrStart() {
         let record = FFmpegLifecycle.ChildRecord(pid: 1, path: "/no/such/ffmpeg", startSec: 1)
         XCTAssertFalse(FFmpegLifecycle.recordMatchesLiveProcess(record))
+    }
+
+    private func makeSource() -> FFmpegRTSPVideoSource {
+        FFmpegRTSPVideoSource(
+            url: URL(string: "rtsp://192.168.88.1:8554/live")!,
+            ffmpegPath: fakeFFmpeg,
+            childRecordURL: recordURL,
+            stallTimeout: 0.8,
+            killGraceSeconds: 0.4
+        )
     }
 
     private func waitForChildPID(source: FFmpegRTSPVideoSource, timeout: TimeInterval) -> Int32? {
