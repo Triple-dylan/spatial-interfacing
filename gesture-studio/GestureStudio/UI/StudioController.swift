@@ -75,11 +75,15 @@ public final class StudioController: ObservableObject {
         visionFrameSource.delegate = self
         videoSource.delegate = self
         videoSource.sampleDelegate = self
-        pipeline.onVisionMs = { [weak self] ms in
+        // Called on the Vision queue, so it must not be main-actor code (same
+        // trap as the perf timer).
+        pipeline.onVisionMs = { @Sendable [weak self] ms in
+            let owner = self
             DispatchQueue.main.async {
-                self?.visionTimes.append(ms)
-                if let self, self.visionTimes.count > 120 {
-                    self.visionTimes.removeFirst(self.visionTimes.count - 120)
+                guard let owner else { return }
+                owner.visionTimes.append(ms)
+                if owner.visionTimes.count > 120 {
+                    owner.visionTimes.removeFirst(owner.visionTimes.count - 120)
                 }
             }
         }
@@ -434,16 +438,21 @@ public final class StudioController: ObservableObject {
         stopPerfSampler()
         let timer = DispatchSource.makeTimerSource(queue: perfQueue)
         timer.schedule(deadline: .now() + 2.0, repeating: 2.0)
-        timer.setEventHandler { [weak self] in
+        // @Sendable keeps this handler off the main actor. Without it, Swift 6
+        // treats the closure as main-actor code (it is written inside a
+        // @MainActor class), and running it on perfQueue traps the app with
+        // EXC_BREAKPOINT on the first tick, about 2 seconds after launch.
+        timer.setEventHandler { @Sendable [weak self] in
             let cpu = ProcessMetrics.appCPUPercent()
             let threads = ProcessMetrics.threadCount()
             let kids = FFmpegLifecycle.recordedChildAliveCount()
+            let owner = self
             DispatchQueue.main.async {
-                guard let self else { return }
-                self.cachedCPU = cpu
-                self.cachedThreads = threads
-                self.cachedFFmpegChildren = kids
-                self.writePerfSample()
+                guard let owner else { return }
+                owner.cachedCPU = cpu
+                owner.cachedThreads = threads
+                owner.cachedFFmpegChildren = kids
+                owner.writePerfSample()
             }
         }
         timer.resume()

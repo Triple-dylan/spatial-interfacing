@@ -143,6 +143,20 @@ final class FFmpegChildLifecycleTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.05)
         XCTAssertEqual(Darwin.kill(pid, 0), 0, "fake ffmpeg should ignore SIGTERM before teardown")
 
+        // The fake installs its SIGTERM trap before it writes a frame. Wait for
+        // that frame, or SIGTERM can land while bash is still starting and kill
+        // it at once, which says nothing about the SIGKILL fallback.
+        let frameDeadline = Date().addingTimeInterval(3.0)
+        var sawFrame = false
+        while Date() < frameDeadline {
+            if source.takeLatestSample() != nil {
+                sawFrame = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        XCTAssertTrue(sawFrame, "fake ffmpeg should deliver its frame before stop")
+
         let started = Date()
         source.stopAndWaitForChild()
         let elapsed = Date().timeIntervalSince(started)

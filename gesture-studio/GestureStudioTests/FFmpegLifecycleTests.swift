@@ -12,7 +12,7 @@ final class FFmpegLifecycleTests: XCTestCase {
         XCTAssertTrue(args.contains("-rtsp_transport"))
         XCTAssertTrue(args.contains("tcp"))
         XCTAssertTrue(args.contains("-timeout"))
-        XCTAssertTrue(args.contains("-rw_timeout"))
+        XCTAssertFalse(args.contains("-rw_timeout"))
         XCTAssertTrue(args.contains("rawvideo"))
         XCTAssertTrue(args.contains("bgra"))
         XCTAssertTrue(args.contains("pipe:1"))
