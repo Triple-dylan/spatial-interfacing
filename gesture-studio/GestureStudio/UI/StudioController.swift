@@ -378,7 +378,10 @@ public final class StudioController: ObservableObject {
 
         if inputMode == .huskyLens || inputMode == .devFile {
             let status = huskyHands.currentStatus()
-            if status != connectionStatus,
+            if inputMode == .huskyLens, let hint = videoSource.setupHint {
+                // Camera stream is off or unreachable: keep the fix on screen.
+                if connectionStatus != hint { connectionStatus = hint }
+            } else if status != connectionStatus,
                fatalInputError == nil,
                videoSource.lastError == nil {
                 connectionStatus = status

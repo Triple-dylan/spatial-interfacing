@@ -39,6 +39,8 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
     public let childRecordURL: URL
     public let frameSlot = LatestOnlySlot<CMSampleBuffer>()
     public private(set) var lastError: String?
+    /// Plain setup steps while the camera's stream is off or unreachable; nil once video flows.
+    public private(set) var setupHint: String?
     public private(set) var activeChildPID: Int32?
     public private(set) var reconnectFailureCount: Int = 0
     /// Bytes accepted into the stderr ring during the current generation (capped by ring size).
@@ -89,6 +91,7 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
             reconnect.reset()
             reconnectFailureCount = 0
             lastError = nil
+            setupHint = nil
         }
     }
 
@@ -406,6 +409,20 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
     }
 
     private func handleFailureLocked(generation gen: UInt64, message: String) {
+        // Camera-side setup problems (RTSP switched off, cable out) are not
+        // crashes: show the fix and keep checking without using up retries, so
+        // video appears as soon as the person turns streaming on.
+        if case .rtsp = input {
+            let advice = VideoConnectionAdvice.classify(message)
+            if advice.keepsPolling, let help = advice.message {
+                lastError = nil
+                setupHint = help
+                delegate?.frameSource(self, didFail: FrameSourceError.notImplemented(help))
+                scheduleRestartLocked(generation: gen, after: VideoConnectionAdvice.pollSeconds)
+                return
+            }
+        }
+        setupHint = nil
         lastError = message
         if let delay = reconnect.nextDelaySeconds() {
             reconnectFailureCount = reconnect.failureCount
@@ -415,6 +432,19 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
                     "video reconnect in \(Int(delay))s (\(reconnect.failureCount)/\(reconnect.maxFailures)): \(message)"
                 )
             )
+            scheduleRestartLocked(generation: gen, after: delay)
+        } else {
+            reconnectFailureCount = reconnect.failureCount
+            delegate?.frameSource(
+                self,
+                didFail: FrameSourceError.notImplemented(
+                    "video failed after \(reconnect.maxFailures) attempts: \(message)"
+                )
+            )
+        }
+    }
+
+    private func scheduleRestartLocked(generation gen: UInt64, after delay: TimeInterval) {
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 self.lifecycle.async {
@@ -433,15 +463,6 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
             }
             restartWorkItem = work
             lifecycle.asyncAfter(deadline: .now() + delay, execute: work)
-        } else {
-            reconnectFailureCount = reconnect.failureCount
-            delegate?.frameSource(
-                self,
-                didFail: FrameSourceError.notImplemented(
-                    "video failed after \(reconnect.maxFailures) attempts: \(message)"
-                )
-            )
-        }
     }
 
     // MARK: - Read / decode
@@ -499,6 +520,7 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
                     lifecycle.async {
                         guard self.generation == gen else { return }
                         self.lastFrameAt = CACurrentMediaTime()
+                        self.setupHint = nil
                     }
                     sampleDelegate?.videoSource(self, didOutput: sb, mirrored: mirrored)
                     delegate?.frameSource(self, didOutput: sb, orientation: .up)
