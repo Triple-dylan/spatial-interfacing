@@ -331,7 +331,7 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
             let group = readerGroup
             let sem = DispatchSemaphore(value: 0)
             DispatchQueue.global(qos: .utility).async {
-                _ = group.wait(timeout: .now() + 1.0)
+                _ = group.wait(timeout: .now() + 3.5)
                 sem.signal()
             }
             sem.wait()
@@ -371,7 +371,7 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
                 let group = readerGroup
                 let sem = DispatchSemaphore(value: 0)
                 DispatchQueue.global(qos: .utility).async {
-                    _ = group.wait(timeout: .now() + 0.5)
+                    _ = group.wait(timeout: .now() + 3.5)
                     sem.signal()
                 }
                 sem.wait()
@@ -488,9 +488,10 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
                 }
                 let frameData = chunk.prefix(frameSize)
                 localLeftover = Data(chunk.dropFirst(frameSize))
+                let leftoverCopy = localLeftover
                 lifecycle.async {
                     guard self.generation == gen else { return }
-                    self.leftover = localLeftover
+                    self.leftover = leftoverCopy
                 }
                 if let pb = copyIntoPooledPixelBuffer(frameData),
                    let sb = makeSampleBuffer(from: pb) {

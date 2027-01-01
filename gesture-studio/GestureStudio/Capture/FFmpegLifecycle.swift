@@ -46,7 +46,7 @@ public enum FFmpegLifecycle {
             }
             fd = opened
             let pid = String(ProcessInfo.processInfo.processIdentifier)
-            _ = pid.withCString { ptr in
+            pid.withCString { ptr in
                 ftruncate(opened, 0)
                 write(opened, ptr, strlen(ptr))
             }
@@ -98,12 +98,9 @@ public enum FFmpegLifecycle {
         try? FileManager.default.removeItem(at: url)
     }
 
-    /// libproc's PROC_PIDPATHINFO_MAXSIZE is `(4*MAXPATHLEN)`, a C macro with
-    /// arithmetic, so Swift can't import it. Spell out the same value here.
-    static let procPidPathInfoMaxSize = 4 * Int(MAXPATHLEN)
-
     public static func processPath(pid: Int32) -> String? {
-        var buf = [CChar](repeating: 0, count: procPidPathInfoMaxSize)
+        // PROC_PIDPATHINFO_MAXSIZE is a C macro (`4*MAXPATHLEN`) unavailable to Swift on Xcode 26.
+        var buf = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         let n = proc_pidpath(pid, &buf, UInt32(buf.count))
         guard n > 0 else { return nil }
         return String(cString: buf)
