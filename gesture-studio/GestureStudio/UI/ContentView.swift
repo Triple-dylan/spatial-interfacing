@@ -1,0 +1,127 @@
+import AppKit
+import AVFoundation
+import SwiftUI
+
+struct ContentView: View {
+    @EnvironmentObject private var controller: StudioController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            switch controller.cameraAccess {
+            case .authorized:
+                studioBody
+            case .notDetermined:
+                ProgressView("Requesting camera…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.black)
+            case .denied, .restricted, .unavailable:
+                CameraDeniedView(
+                    access: controller.cameraAccess,
+                    onOpenSettings: { controller.openCameraSettings() },
+                    onRetry: {
+                        Task { await controller.bootstrap() }
+                    }
+                )
+            }
+        }
+        .background(Color.black)
+        .task {
+            controller.session.windows.reduceMotion = reduceMotion
+            guard !RuntimeContext.isRunningTests else {
+                controller.cameraAccess = .authorized
+                return
+            }
+            await controller.bootstrap()
+        }
+        .onAppear {
+            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                handleKey(event)
+                return event
+            }
+        }
+    }
+
+    private var studioBody: some View {
+        GeometryReader { geo in
+            ZStack {
+                CameraPreviewView(previewLayer: controller.previewLayer)
+                    .allowsHitTesting(false)
+
+                GestureOverlayView()
+                    .allowsHitTesting(false)
+
+                VStack {
+                    if controller.hintVisible {
+                        hintPill
+                            .padding(.top, 24)
+                    }
+                    Spacer()
+                    HStack(alignment: .bottom) {
+                        if controller.showPerf {
+                            Text(controller.perfText)
+                                .font(.system(size: 11, design: .monospaced))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(.black.opacity(0.55), in: Capsule())
+                                .foregroundStyle(.white)
+                        }
+                        Spacer()
+                        footerPill
+                    }
+                    .padding(16)
+                }
+            }
+            .onAppear { controller.updateViewSize(geo.size) }
+            .onChange(of: geo.size) { _, newSize in
+                controller.updateViewSize(newSize)
+            }
+        }
+    }
+
+    private var hintPill: some View {
+        Text("pinch index + thumb, stretch, release to make a string · pinch four fingers and spread for an X-ray window")
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.white.opacity(0.92))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.black.opacity(0.5), in: Capsule())
+            .padding(.horizontal, 24)
+            .multilineTextAlignment(.center)
+    }
+
+    private var footerPill: some View {
+        HStack(spacing: 8) {
+            Picker("", selection: Binding(
+                get: { controller.selectedDeviceID },
+                set: { controller.selectDevice(id: $0) }
+            )) {
+                ForEach(controller.devices, id: \.uniqueID) { device in
+                    Text(device.localizedName).tag(device.uniqueID)
+                }
+            }
+            .labelsHidden()
+            .frame(maxWidth: 220)
+
+            Text("· M mirror · S scale (\(controller.scaleName.rawValue)) · D debug · P perf")
+                .font(.system(size: 11))
+                .foregroundStyle(.white.opacity(0.85))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(.black.opacity(0.55), in: Capsule())
+    }
+
+    private func handleKey(_ event: NSEvent) {
+        guard let chars = event.charactersIgnoringModifiers?.lowercased() else { return }
+        switch chars {
+        case "m": controller.toggleMirror()
+        case "s": controller.cycleScale()
+        case "d": controller.showDebugJoints.toggle()
+        case "p": controller.showPerf.toggle()
+        default: break
+        }
+    }
+}
+
+import AppKit

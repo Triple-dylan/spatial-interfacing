@@ -1,0 +1,133 @@
+import Foundation
+
+/// Assigns persistent track IDs across frames. Never key by Vision result array index.
+public struct HandTracker {
+    public var matchGate: Double
+    public var holdMs: Double
+    public private(set) var tracks: [HandTrack] = []
+    public private(set) var nextID: Int = 1
+
+    private var pinchState: [Int: PinchTracker] = [:]
+    private var smoothers: [Int: PointSmoother] = [:]
+
+    public init(matchGate: Double = 180, holdMs: Double = 150) {
+        self.matchGate = matchGate
+        self.holdMs = holdMs
+    }
+
+    public mutating func reset() {
+        tracks = []
+        nextID = 1
+        pinchState = [:]
+        smoothers = [:]
+    }
+
+    /// Update with newly observed hands (view coordinates). `dt` in seconds.
+    public mutating func update(
+        observations: [ObservedHand],
+        sequence: UInt64,
+        timestamp: TimeInterval,
+        dt: Double
+    ) -> [HandTrack] {
+        // Build cost matrix: existing track × observation.
+        var assignment: [Int: Int] = [:] // trackIndex → obsIndex
+        var usedObs = Set<Int>()
+
+        var candidates: [(cost: Double, ti: Int, oi: Int)] = []
+        for (ti, track) in tracks.enumerated() {
+            for (oi, obs) in observations.enumerated() {
+                let wristD = Geometry.dist(track.hand.wrist, obs.wrist)
+                let centD = Geometry.dist(track.hand.centroid, obs.centroid)
+                var cost = min(wristD, centD)
+                if cost > matchGate { continue }
+                // Chirality tiebreak: mismatch adds a small penalty (still within gate).
+                if track.hand.chirality != .unknown,
+                   obs.chirality != .unknown,
+                   track.hand.chirality != obs.chirality {
+                    cost += matchGate * 0.15
+                }
+                candidates.append((cost, ti, oi))
+            }
+        }
+        candidates.sort { $0.cost < $1.cost }
+        var usedTracks = Set<Int>()
+        for c in candidates {
+            if usedTracks.contains(c.ti) || usedObs.contains(c.oi) { continue }
+            if c.cost > matchGate { continue }
+            assignment[c.ti] = c.oi
+            usedTracks.insert(c.ti)
+            usedObs.insert(c.oi)
+        }
+
+        var nextTracks: [HandTrack] = []
+        let dtMs = dt * 1000
+
+        for (ti, var track) in tracks.enumerated() {
+            if let oi = assignment[ti] {
+                let obs = observations[oi]
+                applyObservation(&track, obs: obs, sequence: sequence, dt: dt)
+                track.missingMs = 0
+                nextTracks.append(track)
+            } else {
+                track.missingMs += dtMs
+                // Clear edge flags while held; keep pinch/grab state.
+                track.pinchStarted = false
+                track.pinchEnded = false
+                track.fourFingerStarted = false
+                track.fourFingerEnded = false
+                if track.missingMs <= holdMs {
+                    nextTracks.append(track)
+                } else {
+                    pinchState[track.id] = nil
+                    smoothers[track.id] = nil
+                }
+            }
+        }
+
+        for (oi, obs) in observations.enumerated() where !usedObs.contains(oi) {
+            let id = nextID
+            nextID += 1
+            pinchState[id] = PinchTracker()
+            smoothers[id] = PointSmoother()
+            var track = HandTrack(id: id, hand: obs, lastSeenSequence: sequence)
+            applyObservation(&track, obs: obs, sequence: sequence, dt: dt)
+            nextTracks.append(track)
+        }
+
+        tracks = nextTracks
+        return tracks
+    }
+
+    private mutating func applyObservation(
+        _ track: inout HandTrack,
+        obs: ObservedHand,
+        sequence: UInt64,
+        dt: Double
+    ) {
+        let smoother = smoothers[track.id] ?? PointSmoother()
+        smoothers[track.id] = smoother
+        let t = Double(sequence) * max(dt, 1.0 / 60.0)
+        let smoothed = smoother.smooth(obs.rawJoints, t: t)
+
+        track.prevIndexTip = track.hand.rawJoint(.indexTip)
+        track.prevMiddleTip = track.hand.rawJoint(.middleTip)
+
+        var updated = obs
+        updated.joints = smoothed
+        track.hand = updated
+        track.lastSeenSequence = sequence
+
+        var pinch = pinchState[track.id] ?? PinchTracker()
+        let result = pinch.update(rawJoints: obs.rawJoints, dt: dt)
+        pinchState[track.id] = pinch
+
+        track.pinching = result.pinching
+        track.pinchStarted = result.started
+        track.pinchEnded = result.ended
+        track.pinchFill = result.fill
+        track.fourFingerPinching = result.fourFinger
+        track.fourFingerStarted = result.fourStarted
+        track.fourFingerEnded = result.fourEnded
+        track.fourFingerSpread = result.spread
+    }
+}
