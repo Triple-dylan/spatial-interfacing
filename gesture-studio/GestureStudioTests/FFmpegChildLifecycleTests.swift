@@ -131,6 +131,18 @@ final class FFmpegChildLifecycleTests: XCTestCase {
         try source.start()
         let pid = waitForChildPID(source: source, timeout: 2)
         XCTAssertNotNil(pid)
+        guard let pid else { return }
+
+        // Fake prints "fake-ffmpeg-ready" after installing its SIGTERM trap.
+        let readyDeadline = Date().addingTimeInterval(2.0)
+        while Date() < readyDeadline, source.stderrAcceptedBytes < 1 {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        XCTAssertGreaterThanOrEqual(source.stderrAcceptedBytes, 1, "fake should signal ready after trap")
+
+        Darwin.kill(pid, SIGTERM)
+        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertEqual(Darwin.kill(pid, 0), 0, "fake ffmpeg should ignore SIGTERM before teardown")
 
         let started = Date()
         source.stopAndWaitForChild()

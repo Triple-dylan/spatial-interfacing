@@ -4,6 +4,12 @@
 # Ignores SIGTERM when FAKE_FFMPEG_IGNORE_TERM=1 so SIGKILL fallback can be proven.
 # Hang paths use `exec` or a busy-loop so no orphaned `sleep` children outlive this PID.
 set -eu
+# Install SIGTERM ignore before argv parse so teardown cannot race the trap.
+if [[ "${FAKE_FFMPEG_IGNORE_TERM:-0}" == "1" ]]; then
+  trap '' TERM
+fi
+# Signal that the trap (or default disposition) is installed before any frame I/O.
+echo "fake-ffmpeg-ready" >&2
 WIDTH=1280
 HEIGHT=720
 BYTES=$((WIDTH * HEIGHT * 4))
@@ -15,10 +21,6 @@ STALL_AFTER="${FAKE_FFMPEG_STALL_AFTER:-0}"
 
 # Consume argv like real ffmpeg.
 while [[ $# -gt 0 ]]; do shift; done
-
-if [[ "$IGNORE_TERM" == "1" ]]; then
-  trap '' TERM
-fi
 
 if [[ "$STDERR_BYTES" -gt 0 ]]; then
   # Spew without blocking forever if the parent drains (>64KB exercises the ring).
