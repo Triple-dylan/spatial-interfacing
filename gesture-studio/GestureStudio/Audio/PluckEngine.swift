@@ -51,9 +51,15 @@ public final class PluckEngine {
         }
     }
 
-    public func pluck(frequency: Double, detectedAt: TimeInterval = CACurrentMediaTime()) {
+    /// `velocity` 0...1: harder strums are louder.
+    public func pluck(
+        frequency: Double,
+        velocity: Double = 0.7,
+        detectedAt: TimeInterval = CACurrentMediaTime()
+    ) {
         lastPluckDetectTime = detectedAt
-        poly.noteOn(frequency: frequency)
+        let amplitude = 0.25 + 0.6 * max(0, min(1, velocity))
+        poly.noteOn(frequency: frequency, amplitude: amplitude)
         lastPluckLatencyMs = (CACurrentMediaTime() - detectedAt) * 1000
     }
 

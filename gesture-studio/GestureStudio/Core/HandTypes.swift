@@ -96,6 +96,8 @@ public struct HandTrack: Equatable, Sendable {
     public var fourFingerSpread: Double
     public var prevIndexTip: Vec2?
     public var prevMiddleTip: Vec2?
+    public var prevRingTip: Vec2?
+    public var prevLittleTip: Vec2?
     public var lastSeenSequence: UInt64
     public var missingMs: Double
 
@@ -112,6 +114,8 @@ public struct HandTrack: Equatable, Sendable {
         fourFingerSpread: Double = 0,
         prevIndexTip: Vec2? = nil,
         prevMiddleTip: Vec2? = nil,
+        prevRingTip: Vec2? = nil,
+        prevLittleTip: Vec2? = nil,
         lastSeenSequence: UInt64 = 0,
         missingMs: Double = 0
     ) {
@@ -127,6 +131,8 @@ public struct HandTrack: Equatable, Sendable {
         self.fourFingerSpread = fourFingerSpread
         self.prevIndexTip = prevIndexTip
         self.prevMiddleTip = prevMiddleTip
+        self.prevRingTip = prevRingTip
+        self.prevLittleTip = prevLittleTip
         self.lastSeenSequence = lastSeenSequence
         self.missingMs = missingMs
     }

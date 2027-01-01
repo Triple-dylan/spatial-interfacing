@@ -67,6 +67,8 @@ public final class StudioController: ObservableObject {
 
     private var perfTimer: DispatchSourceTimer?
     private let perfQueue = DispatchQueue(label: "com.dylandahl.gesturestudio.perf")
+    private var lastPhysicsTime: CFTimeInterval = 0
+    private var stringsWereMoving = false
     private var cachedCPU: Double = 0
     private var cachedThreads: Int = 0
     private var cachedFFmpegChildren: Int = 0
@@ -395,19 +397,36 @@ public final class StudioController: ObservableObject {
             }
         }
 
+        // Strings keep vibrating between hand frames.
+        let physicsDt = lastPhysicsTime > 0 ? min(now - lastPhysicsTime, 0.05) : 0
+        lastPhysicsTime = now
+        var stringsMoving = false
+        if physicsDt > 0 {
+            session.strings.stepPhysics(dt: physicsDt)
+            stringsMoving = session.strings.strings.contains {
+                !$0.vibration.isResting || $0.flash > 0 || $0.notePop > 0
+            }
+        }
+
         let mailbox = activeMailbox()
         if let frame = mailbox.consumeForGestures() {
             let events = session.process(frame)
             applySessionState()
             for event in events {
                 StudioLogger.shared.logGesture(event)
-                if case let .pluck(_, freq, _, _) = event {
-                    pluckEngine.pluck(frequency: freq, detectedAt: now)
+                if case let .pluck(_, freq, _, _, velocity) = event {
+                    pluckEngine.pluck(frequency: freq, velocity: velocity, detectedAt: now)
                 }
             }
-        } else if let peek = mailbox.peek() {
-            tracks = peek.tracks
+        } else {
+            if let peek = mailbox.peek() {
+                tracks = peek.tracks
+            }
+            if stringsMoving || stringsWereMoving {
+                strings = session.strings.strings
+            }
         }
+        stringsWereMoving = stringsMoving
 
         updatePerfHUD(now: now)
     }

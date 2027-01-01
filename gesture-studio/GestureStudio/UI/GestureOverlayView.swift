@@ -69,22 +69,76 @@ struct GestureOverlayView: View {
         }
     }
 
-    private func drawString(_ string: HarpString, context: inout GraphicsContext) {
+    // MARK: - Neon strings
+
+    /// Smooth path through the string's vibrating points.
+    private func stringPath(_ points: [Vec2]) -> Path {
         var path = Path()
-        path.move(to: string.a.cgPoint)
-        let wobble = sin(string.flash * .pi) * 4 * string.flash
-        let mid = string.mid
-        path.addQuadCurve(to: string.b.cgPoint, control: CGPoint(x: mid.x, y: mid.y + wobble))
-        let glow = string.near || string.flash > 0.05
-        context.stroke(
+        guard let first = points.first else { return path }
+        path.move(to: first.cgPoint)
+        if points.count < 3 {
+            for p in points.dropFirst() { path.addLine(to: p.cgPoint) }
+            return path
+        }
+        for i in 1..<(points.count - 1) {
+            let mid = Geometry.midpoint(points[i], points[i + 1])
+            path.addQuadCurve(to: mid.cgPoint, control: points[i].cgPoint)
+        }
+        path.addLine(to: points[points.count - 1].cgPoint)
+        return path
+    }
+
+    /// Glowing tube: wide soft halo, tighter glow, bright core.
+    private func drawNeon(
+        _ path: Path,
+        hue: Double,
+        intensity: Double,
+        whiteness: Double,
+        width: Double,
+        context: inout GraphicsContext
+    ) {
+        let color = Color(hue: hue, saturation: 1, brightness: 1)
+        let i = Geometry.clamp(intensity, 0, 1)
+        context.drawLayer { layer in
+            layer.addFilter(.blur(radius: 10 + 10 * i))
+            layer.stroke(path, with: .color(color.opacity(0.35 + 0.45 * i)),
+                         style: StrokeStyle(lineWidth: width * 4, lineCap: .round, lineJoin: .round))
+        }
+        context.drawLayer { layer in
+            layer.addFilter(.blur(radius: 3))
+            layer.stroke(path, with: .color(color.opacity(0.75 + 0.25 * i)),
+                         style: StrokeStyle(lineWidth: width * 1.8, lineCap: .round, lineJoin: .round))
+        }
+        let core = Color(hue: hue, saturation: max(0, 0.55 - 0.55 * whiteness), brightness: 1)
+        context.stroke(path, with: .color(core),
+                       style: StrokeStyle(lineWidth: max(1.2, width * 0.7), lineCap: .round, lineJoin: .round))
+    }
+
+    private func drawString(_ string: HarpString, context: inout GraphicsContext) {
+        let points = string.vibration.points(from: string.a, to: string.b)
+        let path = stringPath(points)
+        let hue = StringColor.hue(position: string.colorPosition)
+        let motion = min(1, string.vibration.amplitude / 20)
+        let intensity = 0.35 + (string.near ? 0.2 : 0) + 0.45 * max(string.flash, motion)
+        drawNeon(
             path,
-            with: .color(glow ? Color.orange.opacity(0.95) : Color.white.opacity(0.85)),
-            style: StrokeStyle(lineWidth: glow ? 3.5 : 2.2, lineCap: .round)
+            hue: hue,
+            intensity: intensity,
+            whiteness: max(string.notePop, string.flash * 0.6),
+            width: 2.6 + 2.0 * motion,
+            context: &context
         )
+        for end in [string.a, string.b] {
+            let r = CGRect(x: end.x - 4, y: end.y - 4, width: 8, height: 8)
+            context.fill(Path(ellipseIn: r), with: .color(Color(hue: hue, saturation: 0.7, brightness: 1)))
+        }
         if !string.noteName.isEmpty {
+            let mid = string.mid
             context.draw(
-                Text(string.noteName).font(.system(size: 11, weight: .semibold)).foregroundColor(.white.opacity(0.8)),
-                at: CGPoint(x: mid.x, y: mid.y - 14)
+                Text(string.noteName)
+                    .font(.system(size: 12 + 4 * string.notePop, weight: .bold, design: .rounded))
+                    .foregroundColor(Color(hue: hue, saturation: 0.45, brightness: 1)),
+                at: CGPoint(x: mid.x, y: mid.y - 18)
             )
         }
     }
@@ -93,12 +147,19 @@ struct GestureOverlayView: View {
         var path = Path()
         path.move(to: draft.a.cgPoint)
         path.addLine(to: draft.b.cgPoint)
-        context.stroke(path, with: .color(.yellow.opacity(0.9)), style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+        // Color follows the length continuously while stretching.
+        let size = controller.session.viewSize
+        let position = StringColor.lengthPosition(
+            lengthPx: Geometry.dist(draft.a, draft.b), viewWidth: size.x, viewHeight: size.y
+        )
+        let hue = StringColor.hue(position: position)
+        drawNeon(path, hue: hue, intensity: 0.8, whiteness: 0.2, width: 2.4, context: &context)
         if !note.isEmpty {
             let mid = Geometry.midpoint(draft.a, draft.b)
             context.draw(
-                Text(note).font(.system(size: 14, weight: .bold)).foregroundColor(.yellow),
-                at: mid.cgPoint
+                Text(note).font(.system(size: 18, weight: .heavy, design: .rounded))
+                    .foregroundColor(Color(hue: hue, saturation: 0.4, brightness: 1)),
+                at: CGPoint(x: mid.x, y: mid.y - 22)
             )
         }
     }

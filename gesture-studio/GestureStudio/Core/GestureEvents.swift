@@ -8,7 +8,8 @@ public enum GestureEvent: Equatable, Sendable {
     case stringCreated(id: Int, length: Double, note: String)
     case stringCommitted(id: Int, length: Double, note: String)
     case stringDeleted(id: Int)
-    case pluck(stringID: Int, freq: Double, trackID: Int, tip: TipKind)
+    /// `velocity` is 0...1 from how fast the fingertip crossed the string.
+    case pluck(stringID: Int, freq: Double, trackID: Int, tip: TipKind, velocity: Double = 0.7)
     case windowCreated(id: Int)
     case windowLocked(id: Int, rect: CGRectLike)
     case windowDeleted(id: Int)
@@ -19,6 +20,8 @@ public enum GestureEvent: Equatable, Sendable {
 public enum TipKind: String, Sendable, Equatable {
     case index
     case middle
+    case ring
+    case little
 }
 
 public enum GrabKind: String, Sendable, Equatable {
@@ -53,7 +56,7 @@ public struct GestureEventCollector {
         case let .stringCreated(id, _, _): return "stringCreated:\(id)"
         case let .stringCommitted(id, _, _): return "stringCommitted:\(id)"
         case let .stringDeleted(id): return "stringDeleted:\(id)"
-        case let .pluck(sid, _, tid, tip): return "pluck:\(sid):\(tid):\(tip.rawValue)"
+        case let .pluck(sid, _, tid, tip, _): return "pluck:\(sid):\(tid):\(tip.rawValue)"
         case let .windowCreated(id): return "windowCreated:\(id)"
         case let .windowLocked(id, _): return "windowLocked:\(id)"
         case let .windowDeleted(id): return "windowDeleted:\(id)"

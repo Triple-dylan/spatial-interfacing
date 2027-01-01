@@ -116,6 +116,8 @@ public struct HandTracker {
 
         track.prevIndexTip = track.hand.rawJoint(.indexTip)
         track.prevMiddleTip = track.hand.rawJoint(.middleTip)
+        track.prevRingTip = track.hand.rawJoint(.ringTip)
+        track.prevLittleTip = track.hand.rawJoint(.littleTip)
 
         var updated = obs
         updated.joints = smoothed

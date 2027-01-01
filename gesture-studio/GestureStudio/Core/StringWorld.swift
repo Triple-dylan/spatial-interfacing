@@ -8,6 +8,10 @@ public struct HarpString: Equatable, Identifiable, Sendable {
     public var noteName: String
     public var flash: Double
     public var near: Bool
+    /// Visible wave on the string.
+    public var vibration = StringVibration()
+    /// 1 right after the string's note changes, fading to 0 (brief color pop).
+    public var notePop: Double = 0
 
     public init(
         id: Int,
@@ -34,9 +38,13 @@ public struct HarpString: Equatable, Identifiable, Sendable {
         let note = PitchMapping.noteForStringLength(
             length, viewWidth: viewWidth, viewHeight: viewHeight, scale: scale
         )
+        if note.name != noteName { notePop = 1 }
         freq = note.freq
         noteName = note.name
     }
+
+    /// 0 (low, violet) ... 1 (high, cyan) for the neon color.
+    public var colorPosition: Double { StringColor.pitchPosition(freq: freq) }
 }
 
 public struct StringDraft: Equatable, Sendable {
@@ -69,7 +77,12 @@ public struct StringWorld {
     public var nearGlow: Double = 42
     public var minStringLen: Double = 80
 
+    /// Fingertip within this distance bends the string toward it.
+    public var touchReach: Double = 30
+
     private var nextStringID = 1
+    private var lastUpdateMs: Double?
+    private var frameDtMs: Double = 33
     private var pluckDebounce = PluckDebounce()
     private var collector = GestureEventCollector()
 
@@ -92,15 +105,28 @@ public struct StringWorld {
         }
     }
 
+    /// Advance string vibrations and fades. Call every display frame.
+    public mutating func stepPhysics(dt: Double) {
+        guard dt > 0 else { return }
+        for i in strings.indices {
+            strings[i].vibration.step(dt: dt, freq: strings[i].freq)
+            strings[i].flash = max(0, strings[i].flash - dt * 2.2)
+            strings[i].notePop = max(0, strings[i].notePop - dt * 3.0)
+        }
+    }
+
     /// Process one fresh hand frame. Returns gesture events (exactly once per edge).
     public mutating func update(tracks: [HandTrack], nowMs: Double) -> [GestureEvent] {
         collector.reset()
         liveNote = ""
+        if let last = lastUpdateMs, nowMs > last {
+            frameDtMs = Geometry.clamp(nowMs - last, 8, 120)
+        }
+        lastUpdateMs = nowMs
         // Keep trashHot from the previous drag frame so a release can still delete.
         // It is refreshed while editing and cleared once the grab ends.
         for i in strings.indices {
             strings[i].near = false
-            strings[i].flash = max(0, strings[i].flash - 0.045)
         }
 
         // Emit pinch edges from tracks (keyed by track ID).
@@ -262,29 +288,35 @@ public struct StringWorld {
         return best.map { ($0.0, $0.1) }
     }
 
+    private static func tipJoints(_ track: HandTrack) -> [(TipKind, Vec2?, Vec2)] {
+        [
+            (.index, track.prevIndexTip, track.hand.rawJoint(.indexTip)),
+            (.middle, track.prevMiddleTip, track.hand.rawJoint(.middleTip)),
+            (.ring, track.prevRingTip, track.hand.rawJoint(.ringTip)),
+            (.little, track.prevLittleTip, track.hand.rawJoint(.littleTip)),
+        ]
+    }
+
     private mutating func pluckOpenTips(tracks: [HandTrack], nowMs: Double) {
         for track in tracks where !track.pinching && !track.fourFingerPinching {
-            considerTip(
-                track: track,
-                tip: .index,
-                prev: track.prevIndexTip,
-                curr: track.hand.rawJoint(.indexTip),
-                nowMs: nowMs
-            )
-            considerTip(
-                track: track,
-                tip: .middle,
-                prev: track.prevMiddleTip,
-                curr: track.hand.rawJoint(.middleTip),
-                nowMs: nowMs
-            )
+            for (tip, prev, curr) in Self.tipJoints(track) {
+                considerTip(track: track, tip: tip, prev: prev, curr: curr, nowMs: nowMs)
+            }
         }
-        // Near glow
-        for track in tracks where !track.pinching {
-            let tip = track.hand.rawJoint(.indexTip)
-            for i in strings.indices {
-                if Geometry.distToSegment(tip, strings[i].a, strings[i].b) < nearGlow {
-                    strings[i].near = true
+        // Glow when close, and bend toward a fingertip resting against the string.
+        for track in tracks where !track.pinching && !track.fourFingerPinching {
+            for (_, _, tip) in Self.tipJoints(track) {
+                for i in strings.indices {
+                    let s = strings[i]
+                    let dist = Geometry.distToSegment(tip, s.a, s.b)
+                    if dist < nearGlow {
+                        strings[i].near = true
+                    }
+                    let t = Geometry.projectionFraction(tip, s.a, s.b)
+                    if dist < touchReach, t > 0.05, t < 0.95 {
+                        let side = Geometry.signedDistanceToLine(tip, s.a, s.b)
+                        strings[i].vibration.push(at: t, offset: side * 0.7)
+                    }
                 }
             }
         }
@@ -293,17 +325,27 @@ public struct StringWorld {
     private mutating func considerTip(
         track: HandTrack, tip: TipKind, prev: Vec2?, curr: Vec2, nowMs: Double
     ) {
-        guard let prev else { return }
+        guard let prev, prev != curr else { return }
         for i in strings.indices {
             let s = strings[i]
-            guard Geometry.fingertipCrossesString(
-                prevTip: prev, tip: curr, stringA: s.a, stringB: s.b
-            ) else { continue }
+            guard let along = Geometry.crossingFraction(prev, curr, s.a, s.b) else { continue }
             guard pluckDebounce.shouldPluck(
                 trackID: track.id, tip: tip, stringID: s.id, nowMs: nowMs
             ) else { continue }
+            // Speed across the string (points per second) sets how hard it's hit.
+            let len = max(s.length, 1e-6)
+            let normal = Vec2(-(s.b.y - s.a.y) / len, (s.b.x - s.a.x) / len)
+            let move = curr - prev
+            let across = move.x * normal.x + move.y * normal.y
+            let speed = abs(across) / (frameDtMs / 1000)
+            let velocity = Geometry.clamp(speed / 1400, 0.2, 1)
+            // The string is dragged the way the finger moved, then snaps back.
+            let offset = (across >= 0 ? 1 : -1) * (10 + 36 * velocity)
+            strings[i].vibration.pluck(at: along, offset: offset)
             strings[i].flash = 1
-            collector.emit(.pluck(stringID: s.id, freq: s.freq, trackID: track.id, tip: tip))
+            collector.emit(.pluck(
+                stringID: s.id, freq: s.freq, trackID: track.id, tip: tip, velocity: velocity
+            ))
         }
     }
 }

@@ -66,6 +66,34 @@ public enum Geometry {
         return segmentsIntersect(prevTip, tip, stringA, stringB)
     }
 
+    /// Where segment p1→p2 crosses q1→q2, as the fraction along q1→q2 (0...1), or nil.
+    public static func crossingFraction(_ p1: Vec2, _ p2: Vec2, _ q1: Vec2, _ q2: Vec2) -> Double? {
+        let r = p2 - p1
+        let s = q2 - q1
+        let denom = r.x * s.y - r.y * s.x
+        guard abs(denom) > 1e-9 else { return nil }
+        let qp = q1 - p1
+        let t = (qp.x * s.y - qp.y * s.x) / denom
+        let u = (qp.x * r.y - qp.y * r.x) / denom
+        guard t >= -1e-9, t <= 1 + 1e-9, u >= -1e-9, u <= 1 + 1e-9 else { return nil }
+        return clamp(u, 0, 1)
+    }
+
+    /// Signed distance of `p` from the line a→b (positive on the left of a→b).
+    public static func signedDistanceToLine(_ p: Vec2, _ a: Vec2, _ b: Vec2) -> Double {
+        let d = b - a
+        let len = max(dist(a, b), 1e-9)
+        return (d.x * (p.y - a.y) - d.y * (p.x - a.x)) / len
+    }
+
+    /// Fraction along a→b of the point on the line closest to `p` (not clamped).
+    public static func projectionFraction(_ p: Vec2, _ a: Vec2, _ b: Vec2) -> Double {
+        let ab = b - a
+        let denom = ab.x * ab.x + ab.y * ab.y
+        guard denom > 1e-9 else { return 0 }
+        return ((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / denom
+    }
+
     public static func closestPointOnSegment(_ p: Vec2, _ a: Vec2, _ b: Vec2) -> Vec2 {
         let ab = b - a
         let denom = ab.x * ab.x + ab.y * ab.y
