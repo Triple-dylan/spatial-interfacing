@@ -22,6 +22,8 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Gesture Studio needs the camera to track your hands for strings and X-ray windows.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Gesture Studio connects to the HuskyLens 2 over its USB-C network link for hand tracking and video.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSHighResolutionCapable</key>
