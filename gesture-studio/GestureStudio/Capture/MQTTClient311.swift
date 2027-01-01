@@ -61,7 +61,10 @@ public final class MQTTClient311: @unchecked Sendable {
 
     /// Test seam: last generation used for a connect attempt.
     public private(set) var currentGeneration: UInt64 = 0
-    public private(set) var reconnectFailureCount: Int = 0
+    public var reconnectFailureCount: Int {
+        queue.sync { reconnectFailureCountLocked }
+    }
+    private var reconnectFailureCountLocked: Int = 0
 
     public init(config: Config = Config()) {
         self.config = config
@@ -81,11 +84,14 @@ public final class MQTTClient311: @unchecked Sendable {
     }
 
     public func start() {
-        queue.async {
+        // Reset the retry budget before returning so an explicit restart is observable.
+        queue.sync {
             self.running = true
-            // Explicit start/restart resets the retry budget; CONNACK + healthy also resets mid-session.
             self.reconnect.reset()
-            self.reconnectFailureCount = 0
+            self.reconnectFailureCountLocked = 0
+        }
+        queue.async {
+            guard self.running else { return }
             self.connect()
         }
     }
@@ -183,7 +189,7 @@ public final class MQTTClient311: @unchecked Sendable {
         reconnectWorkItem?.cancel()
 
         if let delay = reconnect.nextDelaySeconds() {
-            reconnectFailureCount = reconnect.failureCount
+            reconnectFailureCountLocked = reconnect.failureCount
             onState?(
                 "mqtt reconnect in \(Int(delay))s (\(reconnect.failureCount)/\(reconnect.maxFailures))"
             )
@@ -194,7 +200,7 @@ public final class MQTTClient311: @unchecked Sendable {
             queue.asyncAfter(deadline: .now() + delay, execute: work)
         } else {
             running = false
-            reconnectFailureCount = reconnect.failureCount
+            reconnectFailureCountLocked = reconnect.failureCount
             onState?("mqtt failed after \(reconnect.maxFailures) attempts")
         }
     }
@@ -203,7 +209,7 @@ public final class MQTTClient311: @unchecked Sendable {
         let now = Date().timeIntervalSinceReferenceDate
         guard health.shouldResetFailures(at: now) else { return }
         reconnect.reset()
-        reconnectFailureCount = 0
+        reconnectFailureCountLocked = 0
     }
 
     private func startPing(generation gen: UInt64) {
