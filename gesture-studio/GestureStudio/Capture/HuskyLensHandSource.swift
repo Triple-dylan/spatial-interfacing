@@ -90,12 +90,33 @@ public final class HuskyLensHandSource: @unchecked Sendable {
         self.mirrored = mirrored
     }
 
-    /// Replay / test entry: ingest one MQTT JSON payload.
+    /// Replay / test entry: ingest one MQTT JSON payload, or a JSONL wrapper
+    /// `{"t":ms,"payload":{...}}` / `{"t":ms,"payload":"..."}`.
     @discardableResult
     public func ingestMQTTJSON(_ text: String, now: TimeInterval = CACurrentMediaTime()) -> HandFrame? {
-        guard let message = parser.parse(payload: text) else { return nil }
+        let payload = Self.unwrapReplayPayload(text)
+        guard let message = parser.parse(payload: payload) else { return nil }
         onKeypointMessage?()
         return publish(message: message, now: now)
+    }
+
+    /// Peel a JSONL replay wrapper so duplicate-drop sees the inner MQTT body.
+    static func unwrapReplayPayload(_ text: String) -> String {
+        guard let data = text.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              obj["payload"] != nil,
+              obj["algorithm"] == nil else {
+            return text
+        }
+        if let s = obj["payload"] as? String {
+            return s
+        }
+        if let p = obj["payload"],
+           let pdata = try? JSONSerialization.data(withJSONObject: p, options: [.sortedKeys]),
+           let s = String(data: pdata, encoding: .utf8) {
+            return s
+        }
+        return text
     }
 
     private func publish(message: HuskyLensHandMessage, now: TimeInterval) -> HandFrame {

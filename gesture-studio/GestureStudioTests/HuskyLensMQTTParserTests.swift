@@ -230,26 +230,28 @@ final class JSONLReplayTests: XCTestCase {
         source.mirrored = false
         let replay = JSONLReplaySource(url: url, handSource: source)
         try replay.load()
-        // Drive synchronously by ingesting unwrapped payloads (replay timer is async).
+        XCTAssertEqual(replay.loadedPayloads().count, 5)
+
+        // Identical inner MQTT bodies collapse after canonical unwrap.
         var frames = 0
-        for rawLine in try String(contentsOf: url, encoding: .utf8).split(whereSeparator: \.isNewline) {
-            let line = String(rawLine)
-            guard let data = line.data(using: .utf8),
-                  let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let payloadObj = obj["payload"],
-                  let pdata = try? JSONSerialization.data(withJSONObject: payloadObj),
-                  let payload = String(data: pdata, encoding: .utf8) else {
-                XCTFail("bad replay line")
-                return
-            }
-            // Duplicate keypoint bodies are dropped — mutate max_id so each line is unique.
+        for payload in replay.loadedPayloads() {
             if let frame = source.ingestMQTTJSON(payload) {
                 frames += 1
                 XCTAssertEqual(frame.tracks.count, 1)
             }
         }
-        // Identical payloads after unwrap collapse to one frame.
         XCTAssertEqual(frames, 1)
+
+        // Feeding the wrapped JSONL lines also drops duplicates.
+        let wrapped = HuskyLensHandSource()
+        wrapped.mirrored = false
+        var wrappedFrames = 0
+        for rawLine in try String(contentsOf: url, encoding: .utf8).split(whereSeparator: \.isNewline) {
+            if wrapped.ingestMQTTJSON(String(rawLine)) != nil {
+                wrappedFrames += 1
+            }
+        }
+        XCTAssertEqual(wrappedFrames, 1)
 
         // Distinct payloads each produce a frame.
         let source2 = HuskyLensHandSource()
@@ -259,7 +261,7 @@ final class JSONLReplayTests: XCTestCase {
             hand2["id"] = i + 1
             hand2["xCenter"] = 640 + i
             let root: [String: Any] = ["algorithm": 8, "max_id": i + 1, "results": [hand2]]
-            let data = try JSONSerialization.data(withJSONObject: root)
+            let data = try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])
             let payload = String(data: data, encoding: .utf8)!
             XCTAssertNotNil(source2.ingestMQTTJSON(payload), "distinct payload \(i)")
         }

@@ -37,7 +37,10 @@ public final class JSONLReplaySource: @unchecked Sendable {
                 if let s = obj["payload"] as? String {
                     payload = s
                 } else if let p = obj["payload"],
-                          let pdata = try? JSONSerialization.data(withJSONObject: p),
+                          let pdata = try? JSONSerialization.data(
+                            withJSONObject: p,
+                            options: [.sortedKeys]
+                          ),
                           let s = String(data: pdata, encoding: .utf8) {
                     payload = s
                 } else {
@@ -58,6 +61,11 @@ public final class JSONLReplaySource: @unchecked Sendable {
         }
         lines = parsed
         index = 0
+    }
+
+    /// Unwrapped MQTT payloads after `load()`, for tests and hardware-free replay.
+    public func loadedPayloads() -> [String] {
+        lines.map(\.payload)
     }
 
     public func start() throws {
