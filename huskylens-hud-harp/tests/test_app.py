@@ -273,3 +273,31 @@ def test_serial_camera_simulator(header, driver, monkeypatch):
         t.join(timeout=1)
         os.close(master)
         os.close(slave)
+
+
+def test_runs_silent_without_sound_device(monkeypatch):
+    def no_device(*args, **kwargs):
+        raise pygame.error("no audio device")
+
+    monkeypatch.setattr(pygame.mixer, "init", no_device)
+    assert main.init_audio() is False
+
+
+def test_no_port_starts_mouse_mode(monkeypatch):
+    started = []
+
+    class FakeApp:
+        def __init__(self, source):
+            started.append(source)
+
+        def run(self):
+            pass
+
+    monkeypatch.setattr(main, "App", FakeApp)
+    monkeypatch.setattr(main.sys, "argv", ["main.py"])
+    main.main()
+    assert isinstance(started[0], main.MouseSource)
+
+    monkeypatch.setattr(main.sys, "argv", ["main.py", "--source", "husky"])
+    with pytest.raises(SystemExit):
+        main.main()

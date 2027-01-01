@@ -11,12 +11,22 @@ Tested on Linux with dummy video and audio and with simulated serial data.
 
 ```bash
 cd huskylens-hud-harp
+rm -rf .venv
 python3 -m venv .venv && source .venv/bin/activate
 python -m pip install -r requirements.txt
-python main.py --source mouse
+python main.py
 ```
 
-In mouse mode the cursor is the fingertip. Hold the left mouse button to pinch.
+With no `--port`, the app starts in mouse mode. The cursor is the fingertip.
+Hold the left mouse button to pinch.
+
+The app uses `pygame-ce`, a drop-in version of pygame. Plain `pygame` has no
+ready-made install for Python 3.14 or newer on macOS, so `pip install pygame`
+tries to build it from source and fails. Start from a fresh `.venv` as above;
+having both `pygame` and `pygame-ce` in one environment breaks the install.
+
+If the Mac has no working sound output, the app prints a warning and runs
+without sound instead of quitting.
 
 ## Connect the camera
 

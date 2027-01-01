@@ -1,4 +1,7 @@
-pygame>=2.5
+# pygame-ce is a drop-in replacement for pygame (same `import pygame`).
+# Plain pygame has no ready-made install for Python 3.14+ on macOS, so pip
+# tries to build it from source and fails.
+pygame-ce>=2.5.5
 numpy>=1.26
 pyserial>=3.5
 pyhuskylens[serial]>=2.3.0
