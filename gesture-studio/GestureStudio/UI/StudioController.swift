@@ -28,6 +28,8 @@ public final class StudioController: ObservableObject {
     @Published public var draftString: StringDraft?
     @Published public var draftWindow: WindowDraft?
     @Published public var perfText = ""
+    /// X-ray picture for each window id (the draft window uses -1).
+    @Published public var xrayImages: [Int: CGImage] = [:]
     @Published public var fatalInputError: String?
     @Published public var singletonBlocked = false
 
@@ -37,6 +39,11 @@ public final class StudioController: ObservableObject {
     public let videoSource = FFmpegRTSPVideoSource()
     public let pixelStore = SampleBufferStore()
     public let pluckEngine = PluckEngine()
+    /// Newest camera frame from whichever source is running, for the X-ray view.
+    public let latestFrame = LatestPixelBuffer()
+    private let xrayRenderer = XRayRenderer()
+    private var lastXRayFrame: UInt64 = 0
+    private var lastXRayRects: [Int: CGRectLike] = [:]
     public var session = StudioSession()
     public var replaySource: JSONLReplaySource?
     public let singletonLock = FFmpegLifecycle.SingletonLock()
@@ -175,6 +182,8 @@ public final class StudioController: ObservableObject {
         replaySource?.stop()
         pipeline.reset()
         pixelStore.clear()
+        latestFrame.clear()
+        xrayImages = [:]
         connectionStatus = "stopped"
     }
 
@@ -373,6 +382,9 @@ public final class StudioController: ObservableObject {
         lastOverlayTime = now
 
         if showsPixelPreview, let sample = videoSource.takeLatestSample() {
+            if let pixelBuffer = CMSampleBufferGetImageBuffer(sample) {
+                latestFrame.store(pixelBuffer)
+            }
             pixelStore.enqueue(sample)
             videoFrameCounter &+= 1
             cameraFrameTimes.append(now)
@@ -428,7 +440,41 @@ public final class StudioController: ObservableObject {
         }
         stringsWereMoving = stringsMoving
 
+        updateXRay()
         updatePerfHUD(now: now)
+    }
+
+    /// Re-render X-ray windows when a new camera frame arrives or a window moves.
+    private func updateXRay() {
+        var rects: [Int: CGRectLike] = [:]
+        for window in session.windows.windows {
+            rects[window.id] = window.rect
+        }
+        if let draft = session.windows.draft {
+            rects[-1] = draft.rect
+        }
+        guard !rects.isEmpty else {
+            if !xrayImages.isEmpty { xrayImages = [:] }
+            lastXRayRects = [:]
+            return
+        }
+        guard let latest = latestFrame.latest() else { return }
+        let (pixelBuffer, frameNumber) = latest
+        guard frameNumber != lastXRayFrame || rects != lastXRayRects else { return }
+        lastXRayFrame = frameNumber
+        lastXRayRects = rects
+        var images: [Int: CGImage] = [:]
+        for (id, rect) in rects {
+            if let image = xrayRenderer.render(
+                pixelBuffer: pixelBuffer,
+                windowRect: rect,
+                viewSize: session.viewSize,
+                mirrored: mirrored
+            ) {
+                images[id] = image
+            }
+        }
+        xrayImages = images
     }
 
     private func activeMailbox() -> HandFrameMailbox {
@@ -549,6 +595,9 @@ extension StudioController: FrameSourceDelegate {
         orientation: CGImagePropertyOrientation
     ) {
         if source is AVCaptureFrameSource {
+            if let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) {
+                latestFrame.store(pixelBuffer)
+            }
             pipeline.process(sampleBuffer: sampleBuffer, orientation: orientation)
             let t = CACurrentMediaTime()
             DispatchQueue.main.async {

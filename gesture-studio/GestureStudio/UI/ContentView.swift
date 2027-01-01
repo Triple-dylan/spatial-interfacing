@@ -82,6 +82,8 @@ struct ContentView: View {
                         .allowsHitTesting(false)
                 }
 
+                XRayImagesView()
+
                 GestureOverlayView()
                     .allowsHitTesting(false)
 
