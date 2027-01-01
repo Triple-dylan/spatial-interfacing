@@ -231,9 +231,11 @@ enum MQTTRemainingLength {
     static func decode(_ data: Data, start: Int) -> (value: Int, bytes: Int)? {
         var multiplier = 1
         var value = 0
-        var i = start
+        // Offsets are relative to startIndex: a Data left over from removeFirst keeps
+        // the original indices, so subscripting with 0-based offsets traps.
+        var i = data.startIndex + start
         repeat {
-            guard i < data.count else { return nil }
+            guard i < data.endIndex else { return nil }
             let encoded = Int(data[i])
             i += 1
             value += (encoded & 127) * multiplier
@@ -241,21 +243,22 @@ enum MQTTRemainingLength {
             multiplier *= 128
             if encoded & 128 == 0 { break }
         } while true
-        return (value, i - start)
+        return (value, i - data.startIndex - start)
     }
 }
 
 enum MQTTPacket {
     static func parse(_ data: Data) -> (type: UInt8, flags: UInt8, payload: Data, consumed: Int)? {
         guard data.count >= 2 else { return nil }
-        let header = data[0]
+        let header = data[data.startIndex]
         let type = header & 0xF0
         let flags = header & 0x0F
         guard let rem = MQTTRemainingLength.decode(data, start: 1) else { return nil }
         let total = 1 + rem.bytes + rem.value
         guard data.count >= total else { return nil }
         let payloadStart = 1 + rem.bytes
-        let payload = data.subdata(in: payloadStart..<total)
+        let base = data.startIndex
+        let payload = data.subdata(in: (base + payloadStart)..<(base + total))
         return (type, flags, payload, total)
     }
 }
@@ -270,10 +273,10 @@ private extension Data {
 
     func readMQTTString(at offset: inout Int) -> String? {
         guard offset + 2 <= count else { return nil }
-        let len = Int(self[offset]) << 8 | Int(self[offset + 1])
+        let len = Int(self[startIndex + offset]) << 8 | Int(self[startIndex + offset + 1])
         offset += 2
         guard offset + len <= count else { return nil }
-        let slice = subdata(in: offset..<(offset + len))
+        let slice = subdata(in: (startIndex + offset)..<(startIndex + offset + len))
         offset += len
         return String(data: slice, encoding: .utf8)
     }
