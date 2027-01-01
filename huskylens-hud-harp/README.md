@@ -1,69 +1,90 @@
-# HuskyLens HUD Harp — step-one discovery build
+# Spatial Harp / X-ray (webcam gestures)
 
-HuskyLens 2 tracks your hand; your Mac renders two modes from the two
-references: **Harp** (pinch-cross glowing strings to pluck) and
-**HUD** (pinch-drag a window with an Xray hand-skeleton inside).
-Projector + 3D mapping come later; this build is for learning how the
-interface wants to feel.
+Stand in front of your MacBook. Use your **real hands in the air** — no mouse in the intended loop.
 
-## The one hardware gotcha
+- **Harp** — pinch and stretch to *build* strings anywhere on screen. Length sets the note (longer = lower). Open fingertips pluck them.
+- **X-ray** — pinch to *populate* a window, then move and reshape it by hand. Inside the window the camera becomes an x-ray and hand bones appear; outside, you only see yourself and a small pinch ring.
 
-The HuskyLens 2 USB-C port is **power and firmware only — no data**.
-Data comes out of the Gravity 4-pin port as UART at **115200 baud**.
-So you need a USB-to-TTL serial adapter (CP2102 / FTDI / CH340, ~$8)
-between the HuskyLens and your Mac:
+The projector, walls, and face recognition are out of scope for this build.
 
-| HuskyLens 2 | Adapter |
-|---|---|
-| TX | RX |
-| RX | TX |
-| GND | GND |
-| VCC | leave unplugged; power the HuskyLens from its USB-C |
+## Mac quick start (webcam)
 
-Also, in HuskyLens 2 settings set the protocol to **UART**.
-Firmware 1.4.2+ is recommended (System Settings → Device Information).
-
-## Setup
+Dylan’s Mac runs **python.org Python 3.13**. MediaPipe `0.10.31` ships a `py3-none-macosx_11_0_arm64` wheel, so **3.13 is supported** on Apple Silicon with the pinned versions below. (If a future MediaPipe release drops that wheel, use Python 3.12.)
 
 ```bash
 cd huskylens-hud-harp
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+python3 main.py
 ```
 
-## Run
-
-Test the UI right now, no hardware (mouse = fingertip, hold button = pinch):
+Fullscreen is the default. For a normal window:
 
 ```bash
-python3 main.py --source mouse
+python3 main.py --windowed
 ```
 
-With the HuskyLens wired up (find your port with `ls /dev/tty.*`):
+### Camera permission
+
+The first run will prompt **Terminal** (or iTerm / your IDE) for **Camera** access. Allow it in:
+
+**System Settings → Privacy & Security → Camera**
+
+On first webcam use the app downloads `hand_landmarker.task` into a local `.cache/` directory (gitignored).
+
+### Dev fallbacks
 
 ```bash
-python3 main.py --source husky --port /dev/tty.usbserial-XXXX
+# mouse = fingertip, hold button = pinch
+python3 main.py --source mouse --windowed
+
+# HuskyLens 2 over USB-TTL (still supported)
+python3 main.py --source husky --port /dev/cu.usbserial-XXXX
 ```
 
-If the hand doesn't show, add `--debug` — it prints the raw hand
-objects so we can see exactly what your firmware sends.
+## Gestures
 
-## Controls
+### Shared
+- **Pinch** = thumb tip to index tip. A small ring at that point fills and turns amber within ~100 ms when a pinch registers.
+- No skeleton overlay on the normal camera view — your real hands *are* the hands. Bones show **only inside** an X-ray window.
 
-- **1** Harp mode — pinch and sweep across strings to pluck
-- **2** HUD mode — pinch the window to grab and drag it
-- **M** mirror toggle (if left/right feels backwards)
-- **Q** quit
+### Harp (`1`)
+- **Create (one hand):** pinch in empty space, stretch, release.
+- **Create (two hands):** pinch with both hands, stretch the string between them, release.
+- While stretching, live length + note name are shown.
+- **Edit:** pinch an endpoint to re-stretch; pinch the middle to move.
+- **Delete:** drag to the trash corner (highlights) or fling off-screen.
+- **Play:** with an *open* hand, cross a string with index or middle fingertip.
+- **`S`** cycles scale: pentatonic → major → chromatic (default C major pentatonic).
 
-## Discovery knobs (top of main.py)
+### X-ray (`2`)
+- **Populate:** two-hand pinch and pull apart, or one-hand pinch-drag a rectangle.
+- **Move:** pinch inside and drag.
+- **Shape:** pinch a corner/edge to resize to any aspect ratio; two-hand pinch inside drags opposite corners.
+- **Delete:** drag to the trash corner.
+- Window chrome shows state: idle / hover / grab / drag / resize.
 
-These are the interface questions this build exists to answer:
+## Keys
 
-- `PINCH_ON` / `PINCH_OFF` — how tight a pinch counts, and release feel
-- `SMOOTHING` — jitter vs. latency tradeoff
-- `CAM_W` / `CAM_H` — if the cursor doesn't reach the screen edges,
-  your firmware's coordinate space differs; adjust here
+| Key | Action |
+|-----|--------|
+| `1` | Harp mode |
+| `2` | X-ray mode |
+| `M` | Mirror toggle |
+| `S` | Cycle harp scale |
+| `Esc` / `Q` | Quit |
 
-Notes for later phases: the pinch verb, window behavior, and harp
-feel discovered here port into MimirVision; the projector build
-(desk-plane homography first) reuses the same interaction model.
+## Tests / headless smoke
+
+```bash
+pip install -r requirements-dev.txt
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy pytest -q
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 main.py --source synthetic --windowed --smoke-frames 90
+```
+
+## Notes
+
+- Default source is `--source webcam` (OpenCV + MediaPipe Tasks `HandLandmarker`, VIDEO mode).
+- Capture/inference run on a background thread; the pygame loop reads the latest hands.
+- Karplus–Strong plucks are cached per note; mixer buffer is small for low latency.
+- HuskyLens UART wiring notes from earlier discovery builds still apply if you use `--source husky`.
