@@ -35,9 +35,9 @@ public final class LatestPixelBuffer: @unchecked Sendable {
     }
 }
 
-/// Turns the part of the camera image under an X-ray window into an X-ray look:
-/// grayscale, inverted so dense and dark areas glow, edges traced bright, then
-/// tinted from deep navy to icy cyan with a soft bloom.
+/// Turns the part of the camera image under an X-ray window into a dark
+/// radiograph: grayscale, inverted, pushed toward black, cold blue-white tint,
+/// film grain and a vignette. The glowing bones are drawn on top by the overlay.
 @MainActor
 public final class XRayRenderer {
     private let context: CIContext
@@ -85,35 +85,55 @@ public final class XRayRenderer {
         let gray = CIFilter.colorControls()
         gray.inputImage = image
         gray.saturation = 0
-        gray.contrast = 1.35
-        gray.brightness = 0.02
+        gray.contrast = 1.1
         guard let grayImage = gray.outputImage else { return nil }
 
+        // Radiograph: light areas (walls, skin) go dark, dark areas glow faintly.
         let invert = CIFilter.colorInvert()
         invert.inputImage = grayImage
         guard let inverted = invert.outputImage else { return nil }
 
-        let edges = CIFilter.edges()
-        edges.inputImage = grayImage
-        edges.intensity = 6
-        let edgeImage = edges.outputImage ?? CIImage.empty()
+        // Push most of the picture toward black so the bones drawn on top stand out.
+        let curve = CIFilter.toneCurve()
+        curve.inputImage = inverted
+        curve.point0 = CGPoint(x: 0.0, y: 0.0)
+        curve.point1 = CGPoint(x: 0.35, y: 0.02)
+        curve.point2 = CGPoint(x: 0.6, y: 0.14)
+        curve.point3 = CGPoint(x: 0.85, y: 0.42)
+        curve.point4 = CGPoint(x: 1.0, y: 0.7)
+        guard let curved = curve.outputImage else { return nil }
 
-        let add = CIFilter.additionCompositing()
-        add.inputImage = edgeImage
-        add.backgroundImage = inverted
-        guard let combined = add.outputImage?.cropped(to: bounds) else { return nil }
-
-        let tint = CIFilter.falseColor()
-        tint.inputImage = combined
-        tint.color0 = CIColor(red: 0.0, green: 0.03, blue: 0.10)
-        tint.color1 = CIColor(red: 0.72, green: 1.0, blue: 1.0)
+        // Cold blue-white film tint.
+        let tint = CIFilter.colorMatrix()
+        tint.inputImage = curved
+        tint.rVector = CIVector(x: 0.78, y: 0, z: 0, w: 0)
+        tint.gVector = CIVector(x: 0, y: 0.9, z: 0, w: 0)
+        tint.bVector = CIVector(x: 0, y: 0, z: 1.05, w: 0)
+        tint.biasVector = CIVector(x: 0.0, y: 0.008, z: 0.025, w: 0)
         guard let tinted = tint.outputImage else { return nil }
 
-        let bloom = CIFilter.bloom()
-        bloom.inputImage = tinted
-        bloom.radius = 6
-        bloom.intensity = 0.7
-        let output = (bloom.outputImage ?? tinted).cropped(to: bounds)
+        // Fine film grain.
+        var grained = tinted
+        if let noise = CIFilter.randomGenerator().outputImage {
+            let faint = CIFilter.colorMatrix()
+            faint.inputImage = noise.cropped(to: bounds)
+            faint.rVector = CIVector(x: 0.05, y: 0, z: 0, w: 0)
+            faint.gVector = CIVector(x: 0.05, y: 0, z: 0, w: 0)
+            faint.bVector = CIVector(x: 0.06, y: 0, z: 0, w: 0)
+            faint.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
+            faint.biasVector = CIVector(x: -0.02, y: -0.02, z: -0.02, w: 1)
+            let add = CIFilter.additionCompositing()
+            add.inputImage = faint.outputImage
+            add.backgroundImage = tinted
+            grained = add.outputImage ?? tinted
+        }
+
+        // Darker toward the edges, like a lit film on a light box.
+        let vignette = CIFilter.vignette()
+        vignette.inputImage = grained
+        vignette.intensity = 0.9
+        vignette.radius = 1.4
+        let output = (vignette.outputImage ?? grained).cropped(to: bounds)
 
         return context.createCGImage(output, from: bounds)
     }
