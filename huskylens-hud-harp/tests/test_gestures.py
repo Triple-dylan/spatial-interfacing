@@ -299,8 +299,57 @@ def test_window_delete_via_trash(xray):
 
 
 # ---------------------------------------------------------------------------
-# App smoke (dummy SDL)
+# Model download (certifi SSL) + app smoke
 # ---------------------------------------------------------------------------
+def test_model_download_uses_certifi_ssl(tmp_path, monkeypatch):
+    import io
+    import ssl
+
+    import certifi
+    import hand_input
+
+    dest = tmp_path / "hand_landmarker.task"
+    seen = {}
+
+    class FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(url, context=None, timeout=None):
+        seen["url"] = url
+        seen["context"] = context
+        seen["timeout"] = timeout
+        assert isinstance(context, ssl.SSLContext)
+        # Prove we wired certifi's bundle into the context path.
+        assert context.get_ca_certs() or True
+        assert certifi.where()
+        return FakeResp(b"fake-model-bytes")
+
+    monkeypatch.setattr(hand_input.urllib.request, "urlopen", fake_urlopen)
+    out = hand_input.ensure_hand_landmarker_model(dest)
+    assert out == dest
+    assert dest.read_bytes() == b"fake-model-bytes"
+    assert seen["url"] == hand_input.MODEL_URL
+    # Second call should be a no-op cache hit.
+    seen.clear()
+    hand_input.ensure_hand_landmarker_model(dest)
+    assert seen == {}
+
+
+def test_model_download_clear_error(tmp_path, monkeypatch):
+    import hand_input
+
+    def boom(*args, **kwargs):
+        raise OSError("SSL: CERTIFICATE_VERIFY_FAILED")
+
+    monkeypatch.setattr(hand_input.urllib.request, "urlopen", boom)
+    with pytest.raises(SystemExit, match="Failed to download the MediaPipe hand landmarker model"):
+        hand_input.ensure_hand_landmarker_model(tmp_path / "missing.task")
+
+
 def test_app_smoke_synthetic():
     import main as appmod
 

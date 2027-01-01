@@ -233,8 +233,34 @@ class App:
             self.screen.blit(name, (mid[0] - name.get_width() // 2, mid[1] + 10))
 
         if self.harp.hint_visible and not self.harp.strings and self.harp.draft is None:
-            hint = self.font.render("pinch and stretch to make a string", True, DIM)
-            self.screen.blit(hint, hint.get_rect(center=(self.screen_w // 2, self.screen_h // 2)))
+            hint = self.font.render("pinch and stretch to make a string", True, WHITE)
+            self._blit_pill(
+                hint,
+                center=(self.screen_w // 2, self.screen_h // 2),
+            )
+
+    def _blit_pill(
+        self,
+        text: pygame.Surface,
+        *,
+        center: tuple[int, int] | None = None,
+        topleft: tuple[int, int] | None = None,
+        alpha: int = 180,
+        pad_x: int = 18,
+        pad_y: int = 10,
+    ) -> pygame.Rect:
+        """Semi-transparent dark pill behind UI text so it stays readable on camera."""
+        w = text.get_width() + pad_x * 2
+        h = text.get_height() + pad_y * 2
+        bg = pygame.Surface((w, h), pygame.SRCALPHA)
+        pygame.draw.rect(bg, (0, 0, 0, alpha), bg.get_rect(), border_radius=h // 2)
+        if center is not None:
+            rect = bg.get_rect(center=center)
+        else:
+            rect = bg.get_rect(topleft=topleft or (0, 0))
+        self.screen.blit(bg, rect.topleft)
+        self.screen.blit(text, text.get_rect(center=rect.center))
+        return rect
 
     def draw_xray(self, frame_bgr, hands: list[Hand]) -> None:
         if self.xray.draft is not None:
@@ -269,12 +295,15 @@ class App:
             extra = f"  →{self.harp.live_note}"
         line = f"{mode}  scale:{scale}{extra}   [1] harp  [2] x-ray  [m] mirror  [s] scale  [esc] quit"
         surf = self.small.render(line, True, (220, 225, 235))
-        pad = 8
-        bg = pygame.Surface((surf.get_width() + pad * 2, surf.get_height() + pad), pygame.SRCALPHA)
-        bg.fill((0, 0, 0, 110))
-        pos = (16, self.screen_h - bg.get_height() - 10)
-        self.screen.blit(bg, pos)
-        self.screen.blit(surf, (pos[0] + pad, pos[1] + pad // 2))
+        # Measure pill height the same way _blit_pill does, then pin to the bottom.
+        pill_h = surf.get_height() + 10 * 2
+        self._blit_pill(
+            surf,
+            topleft=(16, self.screen_h - pill_h - 12),
+            alpha=180,
+            pad_x=16,
+            pad_y=10,
+        )
 
     # -- loop --------------------------------------------------------------
     def handle_events(self) -> None:

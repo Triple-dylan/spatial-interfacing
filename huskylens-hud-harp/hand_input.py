@@ -55,12 +55,44 @@ class HandSource(Protocol):
 
 
 def ensure_hand_landmarker_model(path: Path = MODEL_PATH) -> Path:
+    """Download the MediaPipe hand landmarker model into a gitignored cache.
+
+    python.org Python on macOS often lacks system CA certs, so plain
+    urllib.urlretrieve raises SSL: CERTIFICATE_VERIFY_FAILED. We build an
+    SSL context from certifi's CA bundle instead.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists() and path.stat().st_size > 0:
         return path
+
+    import ssl
+
+    import certifi
+
     tmp = path.with_suffix(".task.partial")
-    urllib.request.urlretrieve(MODEL_URL, tmp)
-    tmp.replace(path)
+    try:
+        ctx = ssl.create_default_context(cafile=certifi.where())
+        with urllib.request.urlopen(MODEL_URL, context=ctx, timeout=120) as resp:
+            tmp.write_bytes(resp.read())
+        if not tmp.exists() or tmp.stat().st_size <= 0:
+            raise RuntimeError("download produced an empty file")
+        tmp.replace(path)
+    except SystemExit:
+        raise
+    except Exception as exc:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        raise SystemExit(
+            "Failed to download the MediaPipe hand landmarker model.\n"
+            f"  URL:  {MODEL_URL}\n"
+            f"  Dest: {path}\n"
+            f"  Error: {exc}\n"
+            "Check your network connection. You can also download that URL\n"
+            "manually in a browser and save it to the Dest path above."
+        ) from exc
     return path
 
 

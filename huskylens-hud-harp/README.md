@@ -26,11 +26,13 @@ python3 main.py --windowed
 
 ### Camera permission
 
-The first run will prompt **Terminal** (or iTerm / your IDE) for **Camera** access. Allow it in:
+macOS grants Camera access **per app**. Launch from **Terminal** (or another host app that already has Camera permission). The first run prompts that host for access; allow it under:
 
 **System Settings → Privacy & Security → Camera**
 
-On first webcam use the app downloads `hand_landmarker.task` into a local `.cache/` directory (gitignored).
+If you start the app from an IDE or launcher without Camera permission, the feed stays black even though `python3 main.py` itself is fine from Terminal.
+
+On first webcam use the app downloads `hand_landmarker.task` into a local `.cache/` directory (gitignored), using `certifi` for TLS (python.org Python 3.13 on macOS otherwise hits `SSL: CERTIFICATE_VERIFY_FAILED`).
 
 ### Dev fallbacks
 
