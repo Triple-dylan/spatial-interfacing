@@ -30,6 +30,8 @@ public final class StudioController: ObservableObject {
     @Published public var perfText = ""
     /// X-ray picture for each window id (the draft window uses -1).
     @Published public var xrayImages: [Int: CGImage] = [:]
+    /// Face, body and limb positions for the X-ray bones (view coordinates, smoothed).
+    @Published public var anatomy: AnatomyFrame = .empty
     @Published public var tool: BoardTool = .strings
     /// How the HuskyLens picture is turned; remembered between launches.
     @Published public private(set) var rotation: VideoRotation =
@@ -50,6 +52,10 @@ public final class StudioController: ObservableObject {
     public let pluckEngine = PluckEngine()
     /// Newest camera frame from whichever source is running, for the X-ray view.
     public let latestFrame = LatestPixelBuffer()
+    public let anatomyPipeline = AnatomyPipeline()
+    private let anatomySmoother = AnatomySmoother()
+    private var lastAnatomySerial: UInt64 = 0
+    private var latestPersonMask: CVPixelBuffer?
     private let xrayRenderer = XRayRenderer()
     private var lastXRayFrame: UInt64 = 0
     private var lastXRayRects: [Int: CGRectLike] = [:]
@@ -198,6 +204,10 @@ public final class StudioController: ObservableObject {
         pipeline.reset()
         pixelStore.clear()
         latestFrame.clear()
+        anatomyPipeline.reset()
+        anatomySmoother.reset()
+        latestPersonMask = nil
+        anatomy = .empty
         xrayImages = [:]
         connectionStatus = "stopped"
     }
@@ -424,6 +434,7 @@ public final class StudioController: ObservableObject {
         if showsPixelPreview, let sample = videoSource.takeLatestSample() {
             if let pixelBuffer = CMSampleBufferGetImageBuffer(sample) {
                 latestFrame.store(pixelBuffer)
+                anatomyPipeline.submit(pixelBuffer, timestamp: now)
             }
             pixelStore.enqueue(sample)
             videoFrameCounter &+= 1
@@ -506,11 +517,17 @@ public final class StudioController: ObservableObject {
         if let draft = session.windows.draft {
             rects[-1] = draft.rect
         }
+        anatomyPipeline.enabled.set(!rects.isEmpty)
         guard !rects.isEmpty else {
             if !xrayImages.isEmpty { xrayImages = [:] }
+            if !anatomy.isEmpty {
+                anatomy = .empty
+                anatomySmoother.reset()
+            }
             lastXRayRects = [:]
             return
         }
+        updateAnatomy()
         guard let latest = latestFrame.latest() else { return }
         let (pixelBuffer, frameNumber) = latest
         guard frameNumber != lastXRayFrame || rects != lastXRayRects else { return }
@@ -522,12 +539,22 @@ public final class StudioController: ObservableObject {
                 pixelBuffer: pixelBuffer,
                 windowRect: rect,
                 viewSize: session.viewSize,
-                mirrored: mirrored
+                mirrored: mirrored,
+                personMask: latestPersonMask
             ) {
                 images[id] = image
             }
         }
         xrayImages = images
+    }
+
+    /// Pick up Vision's newest face and body result and smooth it for drawing.
+    private func updateAnatomy() {
+        guard let obs = anatomyPipeline.take(), obs.serial != lastAnatomySerial else { return }
+        lastAnatomySerial = obs.serial
+        latestPersonMask = obs.personMask
+        let mapped = AnatomyMapping.frame(obs, viewSize: session.viewSize, mirrored: mirrored)
+        anatomy = anatomySmoother.smooth(mapped, t: obs.timestamp)
     }
 
     private func activeMailbox() -> HandFrameMailbox {
@@ -670,6 +697,7 @@ extension StudioController: FrameSourceDelegate {
         if source is AVCaptureFrameSource {
             if let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) {
                 latestFrame.store(pixelBuffer)
+                anatomyPipeline.submit(pixelBuffer, timestamp: CACurrentMediaTime())
             }
             pipeline.process(sampleBuffer: sampleBuffer, orientation: orientation)
             let t = CACurrentMediaTime()

@@ -36,8 +36,9 @@ public final class LatestPixelBuffer: @unchecked Sendable {
 }
 
 /// Turns the part of the camera image under an X-ray window into a dark
-/// radiograph: grayscale, inverted, pushed toward black, cold blue-white tint,
-/// film grain and a vignette. The glowing bones are drawn on top by the overlay.
+/// radiograph background: near-black film, the person's body as a faint
+/// see-through glow (from Vision's person mask), and only a trace of the real
+/// picture. The glowing bones are drawn on top by the overlay.
 @MainActor
 public final class XRayRenderer {
     private let context: CIContext
@@ -55,7 +56,8 @@ public final class XRayRenderer {
         pixelBuffer: CVPixelBuffer,
         windowRect: CGRectLike,
         viewSize: Vec2,
-        mirrored: Bool
+        mirrored: Bool,
+        personMask: CVPixelBuffer? = nil
     ) -> CGImage? {
         let source = CIImage(cvPixelBuffer: pixelBuffer)
         let extent = source.extent
@@ -73,69 +75,69 @@ public final class XRayRenderer {
             height: crop.h * videoSize.y
         ).integral.intersection(extent)
         guard cropRect.width >= 2, cropRect.height >= 2 else { return nil }
-
-        var image = source.cropped(to: cropRect)
-            .transformed(by: CGAffineTransform(translationX: -cropRect.minX, y: -cropRect.minY))
-        if mirrored {
-            image = image.transformed(by: CGAffineTransform(scaleX: -1, y: 1)
-                .translatedBy(x: -cropRect.width, y: 0))
-        }
         let bounds = CGRect(origin: .zero, size: cropRect.size)
 
-        let gray = CIFilter.colorControls()
-        gray.inputImage = image
-        gray.saturation = 0
-        gray.contrast = 1.1
-        guard let grayImage = gray.outputImage else { return nil }
-
-        // Radiograph: light areas (walls, skin) go dark, dark areas glow faintly.
-        let invert = CIFilter.colorInvert()
-        invert.inputImage = grayImage
-        guard let inverted = invert.outputImage else { return nil }
-
-        // Push most of the picture toward black so the bones drawn on top stand out.
-        let curve = CIFilter.toneCurve()
-        curve.inputImage = inverted
-        curve.point0 = CGPoint(x: 0.0, y: 0.0)
-        curve.point1 = CGPoint(x: 0.35, y: 0.02)
-        curve.point2 = CGPoint(x: 0.6, y: 0.14)
-        curve.point3 = CGPoint(x: 0.85, y: 0.42)
-        curve.point4 = CGPoint(x: 1.0, y: 0.7)
-        guard let curved = curve.outputImage else { return nil }
-
-        // Cold blue-white film tint.
-        let tint = CIFilter.colorMatrix()
-        tint.inputImage = curved
-        tint.rVector = CIVector(x: 0.78, y: 0, z: 0, w: 0)
-        tint.gVector = CIVector(x: 0, y: 0.9, z: 0, w: 0)
-        tint.bVector = CIVector(x: 0, y: 0, z: 1.05, w: 0)
-        tint.biasVector = CIVector(x: 0.0, y: 0.008, z: 0.025, w: 0)
-        guard let tinted = tint.outputImage else { return nil }
-
-        // Fine film grain.
-        var grained = tinted
-        if let noise = CIFilter.randomGenerator().outputImage {
-            let faint = CIFilter.colorMatrix()
-            faint.inputImage = noise.cropped(to: bounds)
-            faint.rVector = CIVector(x: 0.05, y: 0, z: 0, w: 0)
-            faint.gVector = CIVector(x: 0.05, y: 0, z: 0, w: 0)
-            faint.bVector = CIVector(x: 0.06, y: 0, z: 0, w: 0)
-            faint.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
-            faint.biasVector = CIVector(x: -0.02, y: -0.02, z: -0.02, w: 1)
-            let add = CIFilter.additionCompositing()
-            add.inputImage = faint.outputImage
-            add.backgroundImage = tinted
-            grained = add.outputImage ?? tinted
+        func place(_ image: CIImage) -> CIImage {
+            var out = image.cropped(to: cropRect)
+                .transformed(by: CGAffineTransform(translationX: -cropRect.minX, y: -cropRect.minY))
+            if mirrored {
+                out = out.transformed(by: CGAffineTransform(scaleX: -1, y: 1).translatedBy(x: -cropRect.width, y: 0))
+            }
+            return out
         }
 
-        // Darker toward the edges, like a lit film on a light box.
-        let vignette = CIFilter.vignette()
-        vignette.inputImage = grained
-        vignette.intensity = 0.9
-        vignette.radius = 1.4
-        let output = (vignette.outputImage ?? grained).cropped(to: bounds)
+        // Film base: almost black with a cold tint.
+        var film = CIImage(color: CIColor(red: 0.01, green: 0.025, blue: 0.05)).cropped(to: bounds)
 
+        // Soft tissue: the person's outline as a faint blue-grey glow.
+        if let personMask {
+            var mask = CIImage(cvPixelBuffer: personMask)
+            let sx = extent.width / max(1, mask.extent.width)
+            let sy = extent.height / max(1, mask.extent.height)
+            mask = mask.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+            let soft = mask.clampedToExtent().applyingGaussianBlur(sigma: 6).cropped(to: extent)
+            let tissue = CIFilter.colorMatrix()
+            tissue.inputImage = place(soft)
+            tissue.rVector = CIVector(x: 0.126, y: 0, z: 0, w: 0)
+            tissue.gVector = CIVector(x: 0.193, y: 0, z: 0, w: 0)
+            tissue.bVector = CIVector(x: 0.244, y: 0, z: 0, w: 0)
+            tissue.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
+            tissue.biasVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+            if let t = tissue.outputImage {
+                film = add(t, onto: film)
+            }
+        }
+
+        // A trace of the real picture so the scene still reads, softened.
+        let gray = CIFilter.colorControls()
+        gray.inputImage = place(source).clampedToExtent().applyingGaussianBlur(sigma: 1.5).cropped(to: bounds)
+        gray.saturation = 0
+        let trace = CIFilter.colorMatrix()
+        trace.inputImage = gray.outputImage
+        let k: CGFloat = personMask == nil ? 0.16 : 0.07
+        trace.rVector = CIVector(x: 0.8 * k, y: 0, z: 0, w: 0)
+        trace.gVector = CIVector(x: 0, y: 0.9 * k, z: 0, w: 0)
+        trace.bVector = CIVector(x: 0, y: 0, z: 1.0 * k, w: 0)
+        trace.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
+        trace.biasVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+        if let t = trace.outputImage {
+            film = add(t, onto: film)
+        }
+
+        // Darker toward the edges, like film on a light box.
+        let vignette = CIFilter.vignette()
+        vignette.inputImage = film
+        vignette.intensity = 0.7
+        vignette.radius = 1.6
+        let output = (vignette.outputImage ?? film).cropped(to: bounds)
         return context.createCGImage(output, from: bounds)
+    }
+
+    private func add(_ top: CIImage, onto bottom: CIImage) -> CIImage {
+        let add = CIFilter.additionCompositing()
+        add.inputImage = top
+        add.backgroundImage = bottom
+        return add.outputImage ?? bottom
     }
 
     /// Part of the video (normalized, top-left origin) under `windowRect`, clamped to the frame.

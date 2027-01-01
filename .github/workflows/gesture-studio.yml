@@ -36,6 +36,14 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             test
 
+      - name: Upload X-ray snapshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-snapshot
+          path: /tmp/gesture-studio-snapshots
+          if-no-files-found: ignore
+
       - name: Build app
         run: |
           xcodebuild \
