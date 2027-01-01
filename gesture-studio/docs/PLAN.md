@@ -16,7 +16,7 @@ Black window + kernel watchdog (~564 load) came from:
 3. Per-frame `CVPixelBufferCreate` + `CGImage` conversion
 4. Crash-relaunches orphaning ffmpeg children (no stdin EOF / no stale kill / no singleton)
 
-**Now:** software `-threads 2` → pooled BGRA → `AVSampleBufferDisplayLayer` with anchor `(0.5,0.5)` mirror; one ffmpeg child with stdin held open; stale Husky ffmpeg killed on start; singleton flock; depth-1 frame slot + MQTT inbox depth 2; reconnect 1/2/4… stop after 5.
+**Now:** software `-threads 2` → pooled BGRA → `AVSampleBufferDisplayLayer` with anchor `(0.5,0.5)` mirror; one ffmpeg child with all-pipes-close → SIGTERM → SIGKILL; precise child record (pid/path/start); singleton flock + `applicationWillTerminate`; depth-1 frame slot + MQTT inbox depth 2; reconnect 1/2/4… stop after 5; perf sampled every 2s off-main via libproc (no `/bin/ps` on the display link).
 
 ## Goals / non-goals
 

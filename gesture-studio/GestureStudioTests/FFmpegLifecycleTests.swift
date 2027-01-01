@@ -2,7 +2,7 @@ import XCTest
 @testable import GestureStudio
 
 final class FFmpegLifecycleTests: XCTestCase {
-    func testRTSPArgsOmitVideotoolboxAndUseSoftwareThreads() {
+    func testRTSPArgsOmitVideotoolboxUseSoftwareThreadsAndTimeouts() {
         let args = FFmpegLifecycle.ffmpegArguments(
             input: .rtsp(URL(string: "rtsp://192.168.88.1:8554/live")!)
         )
@@ -11,6 +11,8 @@ final class FFmpegLifecycleTests: XCTestCase {
         XCTAssertTrue(args.contains("2"))
         XCTAssertTrue(args.contains("-rtsp_transport"))
         XCTAssertTrue(args.contains("tcp"))
+        XCTAssertTrue(args.contains("-timeout"))
+        XCTAssertTrue(args.contains("-rw_timeout"))
         XCTAssertTrue(args.contains("rawvideo"))
         XCTAssertTrue(args.contains("bgra"))
         XCTAssertTrue(args.contains("pipe:1"))
@@ -27,24 +29,24 @@ final class FFmpegLifecycleTests: XCTestCase {
         XCTAssertFalse(FFmpegLifecycle.argumentsContainHardwareAccel(args))
     }
 
-    func testParseProcessListFindsHuskyFFmpeg() {
-        let text = """
-          111 /opt/homebrew/bin/ffmpeg -i rtsp://192.168.88.1:8554/live pipe:1
-          222 /usr/bin/vim notes.txt
-          333 /opt/homebrew/bin/ffmpeg -i rtsp://10.0.0.1/live pipe:1
-        """
-        let rows = FFmpegLifecycle.parseProcessList(text)
-        let husky = FFmpegLifecycle.huskyFFmpegRows(in: rows)
-        XCTAssertEqual(husky.map(\.pid), [111])
-        XCTAssertTrue(husky[0].looksLikeHuskyFFmpeg)
+    func testRunAndReadStdoutDoesNotDeadlockOnLargeOutput() {
+        // Generate >64KB of stdout; old wait-then-read pattern would deadlock.
+        let result = FFmpegLifecycle.runAndReadStdout(
+            executable: "/bin/bash",
+            arguments: ["-c", "head -c 200000 /dev/zero | wc -c"]
+        )
+        XCTAssertEqual(result.status, 0)
+        let text = String(data: result.stdout, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        XCTAssertEqual(text, "200000")
     }
 
-    func testExcludingPIDSkipsLiveChild() {
-        let rows = [
-            FFmpegLifecycle.ProcessRow(pid: 10, args: "ffmpeg -i rtsp://192.168.88.1:8554/live"),
-            FFmpegLifecycle.ProcessRow(pid: 11, args: "ffmpeg -i rtsp://192.168.88.1:8554/live"),
-        ]
-        let filtered = FFmpegLifecycle.huskyFFmpegRows(in: rows, excludingPID: 10)
-        XCTAssertEqual(filtered.map(\.pid), [11])
+    func testChildRecordRoundTrip() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gs-record-\(UUID().uuidString).json")
+        defer { FFmpegLifecycle.clearChildRecord(at: url) }
+        let record = FFmpegLifecycle.ChildRecord(pid: 4242, path: "/opt/homebrew/bin/ffmpeg", startSec: 99)
+        FFmpegLifecycle.writeChildRecord(record, to: url)
+        XCTAssertEqual(FFmpegLifecycle.loadChildRecord(from: url), record)
     }
 }

@@ -1,24 +1,26 @@
 import AVFoundation
 import CoreVideo
+import Darwin
 import Foundation
+import QuartzCore
 
 /// Decodes HuskyLens RTSP (or a dev `.mp4` / `.h264` file) via exactly one ffmpeg child
 /// into pooled BGRA `CVPixelBuffer`s → `CMSampleBuffer`s for `AVSampleBufferDisplayLayer`.
 ///
-/// Lifecycle rules (Mimir / Dylan 42161be postmortem):
-/// - No `-hwaccel videotoolbox` (it failed and burned CPU on M2).
-/// - Software decode with `-threads 2`.
-/// - Exactly one child; stdin pipe held open so ffmpeg exits on EOF when we stop / crash.
-/// - Kill stale HuskyLens ffmpeg leftovers on start.
-/// - Reconnects back off 1s, 2s, 4s… and stop after 5 failures (no tight loop, no auto-relaunch storm).
-/// - Depth-1 latest-frame slot (renderer drops oldest when busy).
-/// - Every frame body runs inside `autoreleasepool`.
+/// All child lifecycle runs on one serial queue with a generation token.
 public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
     public static let defaultURL = URL(string: "rtsp://192.168.88.1:8554/live")!
     public static let frameWidth = 1280
     public static let frameHeight = 720
     public static let bytesPerPixel = 4
     public static var frameByteCount: Int { frameWidth * frameHeight * bytesPerPixel }
+    public static let stallTimeout: TimeInterval = 3.0
+    public static let killGraceSeconds: TimeInterval = 2.0
+    /// Tests may lower these; production leaves them nil.
+    public static var stallTimeoutOverride: TimeInterval?
+    public static var killGraceOverride: TimeInterval?
+    public static var effectiveStallTimeout: TimeInterval { stallTimeoutOverride ?? stallTimeout }
+    public static var effectiveKillGrace: TimeInterval { killGraceOverride ?? killGraceSeconds }
 
     public weak var delegate: FrameSourceDelegate?
     public weak var sampleDelegate: SampleBufferFrameDelegate?
@@ -34,76 +36,109 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
 
     public private(set) var input: FFmpegLifecycle.InputKind
     public let ffmpegPath: String
-
-    /// Latest decoded sample; depth 1 — store replaces unread frames.
+    public let childRecordURL: URL
     public let frameSlot = LatestOnlySlot<CMSampleBuffer>()
+    public private(set) var lastError: String?
+    public private(set) var activeChildPID: Int32?
 
+    private let lifecycle = DispatchQueue(label: "com.dylandahl.gesturestudio.ffmpeg.lifecycle")
+    private var generation: UInt64 = 0
     private var process: Process?
-    private var childPID: Int32?
     private var stdinPipe: Pipe?
     private var stdoutPipe: Pipe?
+    private var stderrPipe: Pipe?
     private var reader: FileHandle?
-    private let readQueue = DispatchQueue(label: "com.dylandahl.gesturestudio.ffmpeg")
     private var mirrored = true
     private var leftover = Data()
     private var pixelBufferPool: CVPixelBufferPool?
     private var reconnect = ReconnectPolicy(maxFailures: 5)
     private var intentionalStop = false
     private var restartWorkItem: DispatchWorkItem?
-    public private(set) var lastError: String?
+    private var stallWorkItem: DispatchWorkItem?
+    private var lastFrameAt: TimeInterval = 0
+    private let stderrRing = BoundedByteRing(capacity: 16 * 1024)
+    private var stderrDrainStarted = false
 
     public init(
         url: URL = FFmpegRTSPVideoSource.defaultURL,
-        ffmpegPath: String = "/opt/homebrew/bin/ffmpeg"
+        ffmpegPath: String = "/opt/homebrew/bin/ffmpeg",
+        childRecordURL: URL = FFmpegLifecycle.defaultChildRecordURL
     ) {
         self.input = .rtsp(url)
         self.ffmpegPath = ffmpegPath
+        self.childRecordURL = childRecordURL
     }
 
     public func setInput(_ kind: FFmpegLifecycle.InputKind) {
         stop()
-        input = kind
-        reconnect.reset()
-        lastError = nil
+        lifecycle.sync {
+            input = kind
+            reconnect.reset()
+            lastError = nil
+        }
     }
 
     public func start() throws {
-        intentionalStop = false
-        lastError = nil
-        reconnect.reset()
-        try spawnChild()
+        var thrown: Error?
+        lifecycle.sync {
+            intentionalStop = false
+            lastError = nil
+            reconnect.reset()
+            do {
+                try spawnChildLocked()
+            } catch {
+                thrown = error
+            }
+        }
+        if let thrown { throw thrown }
     }
 
     public func stop() {
-        intentionalStop = true
-        restartWorkItem?.cancel()
-        restartWorkItem = nil
-        isRunning = false
-        tearDownChild()
-        leftover.removeAll(keepingCapacity: false)
-        frameSlot.clear()
+        lifecycle.sync {
+            intentionalStop = true
+            restartWorkItem?.cancel()
+            restartWorkItem = nil
+            stallWorkItem?.cancel()
+            stallWorkItem = nil
+            isRunning = false
+            tearDownChildLocked(wait: true)
+            leftover.removeAll(keepingCapacity: false)
+            frameSlot.clear()
+            stderrRing.clear()
+            activeChildPID = nil
+            FFmpegLifecycle.clearChildRecord(at: childRecordURL)
+        }
+    }
+
+    /// Blocks until the child is gone (SIGTERM → wait → SIGKILL). For app termination.
+    public func stopAndWaitForChild() {
+        stop()
     }
 
     public func setMirrored(_ mirrored: Bool) {
         self.mirrored = mirrored
     }
 
-    /// Take the newest unread sample (for display-link consumers).
     public func takeLatestSample() -> CMSampleBuffer? {
         frameSlot.take()
     }
 
-    // MARK: - Spawn / teardown
+    // MARK: - Spawn / teardown (lifecycle queue only)
 
-    private func spawnChild() throws {
+    private func spawnChildLocked() throws {
         guard !isRunning else { return }
+        leftover.removeAll(keepingCapacity: false)
+        stderrRing.clear()
+        lastFrameAt = 0
+
         let path = resolvedFFmpegPath()
         guard FileManager.default.isExecutableFile(atPath: path) else {
             throw FrameSourceError.notImplemented("ffmpeg not found at \(path)")
         }
 
-        // Kill leftovers from previous crash-relaunches before we start ours.
-        _ = FFmpegLifecycle.killStaleHuskyFFmpeg(excludingPID: nil)
+        // Kill only our previously recorded child, not every cmdline match.
+        _ = FFmpegLifecycle.killRecordedChild(recordURL: childRecordURL, signal: SIGKILL)
+        FFmpegLifecycle.clearChildRecord(at: childRecordURL)
 
         let args = FFmpegLifecycle.ffmpegArguments(input: input)
         precondition(
@@ -112,6 +147,9 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
         )
 
         ensurePixelBufferPool()
+
+        generation &+= 1
+        let gen = generation
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: path)
@@ -126,67 +164,168 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
 
         proc.terminationHandler = { [weak self] process in
             guard let self else { return }
-            let errData = stderr.fileHandleForReading.readDataToEndOfFile()
-            let err = String(data: errData, encoding: .utf8) ?? ""
-            self.readQueue.async {
-                self.handleChildExit(status: process.terminationStatus, stderr: err)
+            self.lifecycle.async {
+                self.handleChildExitLocked(
+                    generation: gen,
+                    pid: process.processIdentifier,
+                    status: process.terminationStatus
+                )
             }
         }
 
         try proc.run()
         process = proc
-        childPID = proc.processIdentifier
+        activeChildPID = proc.processIdentifier
         stdinPipe = stdin
         stdoutPipe = stdout
+        stderrPipe = stderr
         reader = stdout.fileHandleForReading
         isRunning = true
+        lastFrameAt = CACurrentMediaTime()
 
-        readQueue.async { [weak self] in
-            self?.readLoop()
+        let startSec = FFmpegLifecycle.processStartSec(pid: proc.processIdentifier)
+            ?? Int64(Date().timeIntervalSince1970)
+        // Prefer libproc's reported path so shebang fakes and real binaries both round-trip.
+        let recordedPath = FFmpegLifecycle.processPath(pid: proc.processIdentifier) ?? path
+        FFmpegLifecycle.writeChildRecord(
+            .init(pid: proc.processIdentifier, path: recordedPath, startSec: startSec),
+            to: childRecordURL
+        )
+
+        startStderrDrainLocked(generation: gen)
+        scheduleStallWatchLocked(generation: gen)
+
+        let readHandle = stdout.fileHandleForReading
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.readLoop(generation: gen, handle: readHandle)
         }
     }
 
-    private func tearDownChild() {
-        // Closing stdin makes ffmpeg exit (no -nostdin); then terminate as backup.
-        if let stdinPipe {
-            try? stdinPipe.fileHandleForWriting.close()
-        }
-        stdinPipe = nil
-        if let process, process.isRunning {
-            process.terminate()
-            // Give it a moment; avoid zombies accumulating.
-            DispatchQueue.global().async {
-                process.waitUntilExit()
+    private func startStderrDrainLocked(generation gen: UInt64) {
+        guard let stderrPipe else { return }
+        let handle = stderrPipe.fileHandleForReading
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            while true {
+                let chunk = handle.readData(ofLength: 4096)
+                if chunk.isEmpty { break }
+                guard let self else { break }
+                self.lifecycle.async {
+                    guard self.generation == gen else { return }
+                    self.stderrRing.append(chunk)
+                }
             }
         }
-        process = nil
-        childPID = nil
-        reader = nil
-        stdoutPipe = nil
     }
 
-    private func handleChildExit(status: Int32, stderr: String) {
-        let wasIntentional = intentionalStop
+    private func scheduleStallWatchLocked(generation gen: UInt64) {
+        stallWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.lifecycle.async {
+                self.checkStallLocked(generation: gen)
+            }
+        }
+        stallWorkItem = work
+        lifecycle.asyncAfter(deadline: .now() + 1.0, execute: work)
+    }
+
+    private func checkStallLocked(generation gen: UInt64) {
+        guard generation == gen, isRunning, !intentionalStop else { return }
+        let now = CACurrentMediaTime()
+        if lastFrameAt > 0, now - lastFrameAt >= Self.effectiveStallTimeout {
+            lastError = "video stall: no frame for \(Int(Self.effectiveStallTimeout))s"
+            tearDownChildLocked(wait: true)
+            handleFailureLocked(message: lastError ?? "video stall")
+            return
+        }
+        scheduleStallWatchLocked(generation: gen)
+    }
+
+    private func tearDownChildLocked(wait: Bool) {
+        // Close ALL pipes first — ffmpeg 7.1 ignores SIGTERM while stdout is full
+        // and only exits once every pipe end is closed.
+        if let stdinPipe {
+            try? stdinPipe.fileHandleForWriting.close()
+            try? stdinPipe.fileHandleForReading.close()
+        }
+        if let stdoutPipe {
+            try? stdoutPipe.fileHandleForWriting.close()
+            // Keep reading end briefly for drain; close after signal path.
+            _ = stdoutPipe
+        }
+        if let stderrPipe {
+            try? stderrPipe.fileHandleForWriting.close()
+        }
+
+        stdinPipe = nil
+
+        guard let process else {
+            reader = nil
+            stdoutPipe = nil
+            stderrPipe = nil
+            return
+        }
+
+        if process.isRunning {
+            process.terminate() // SIGTERM
+            if wait {
+                let deadline = Date().addingTimeInterval(Self.effectiveKillGrace)
+                while process.isRunning, Date() < deadline {
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+                if process.isRunning {
+                    Darwin.kill(process.processIdentifier, SIGKILL)
+                    process.waitUntilExit()
+                } else {
+                    process.waitUntilExit()
+                }
+            }
+        }
+
+        try? stdoutPipe?.fileHandleForReading.close()
+        try? stderrPipe?.fileHandleForReading.close()
+        reader = nil
+        stdoutPipe = nil
+        stderrPipe = nil
+        self.process = nil
+        activeChildPID = nil
         isRunning = false
+    }
+
+    private func handleChildExitLocked(generation gen: UInt64, pid: Int32, status: Int32) {
+        // Ignore exits from superseded children.
+        guard gen == generation else { return }
+        let wasIntentional = intentionalStop
+        let err = stderrRing.snapshotString()
         process = nil
-        childPID = nil
+        activeChildPID = nil
         reader = nil
         stdinPipe = nil
         stdoutPipe = nil
+        stderrPipe = nil
+        isRunning = false
+        stallWorkItem?.cancel()
+        stallWorkItem = nil
+
+        if !wasIntentional {
+            FFmpegLifecycle.clearChildRecord(at: childRecordURL)
+        }
 
         guard !wasIntentional else { return }
 
-        // Clean end-of-file for dev playback is not a reconnect storm.
         if status == 0, case .file = input {
             lastError = nil
             return
         }
 
-        let message = stderr.isEmpty
+        let message = err.isEmpty
             ? "ffmpeg exited \(status)"
-            : "ffmpeg exited \(status): \(stderr.trimmingCharacters(in: .whitespacesAndNewlines))"
-        lastError = message
+            : "ffmpeg exited \(status): \(err.trimmingCharacters(in: .whitespacesAndNewlines))"
+        handleFailureLocked(message: message)
+    }
 
+    private func handleFailureLocked(message: String) {
+        lastError = message
         if let delay = reconnect.nextDelaySeconds() {
             delegate?.frameSource(
                 self,
@@ -195,16 +334,21 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
                 )
             )
             let work = DispatchWorkItem { [weak self] in
-                guard let self, !self.intentionalStop else { return }
-                do {
-                    try self.spawnChild()
-                } catch {
-                    self.lastError = error.localizedDescription
-                    self.delegate?.frameSource(self, didFail: error)
+                guard let self else { return }
+                self.lifecycle.async {
+                    guard !self.intentionalStop else { return }
+                    // Ensure previous child is fully gone before respawn.
+                    self.tearDownChildLocked(wait: true)
+                    do {
+                        try self.spawnChildLocked()
+                    } catch {
+                        self.lastError = error.localizedDescription
+                        self.delegate?.frameSource(self, didFail: error)
+                    }
                 }
             }
             restartWorkItem = work
-            readQueue.asyncAfter(deadline: .now() + delay, execute: work)
+            lifecycle.asyncAfter(deadline: .now() + delay, execute: work)
         } else {
             delegate?.frameSource(
                 self,
@@ -217,29 +361,66 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
 
     // MARK: - Read / decode
 
-    private func readLoop() {
+    private func readLoop(generation gen: UInt64, handle: FileHandle) {
         let frameSize = Self.frameByteCount
-        while isRunning, let handle = reader {
+        var localLeftover = Data()
+        while true {
+            let stillActive: Bool = lifecycle.sync {
+                generation == gen && isRunning && !intentionalStop
+            }
+            guard stillActive else { return }
+
             autoreleasepool {
-                var chunk = leftover
+                var chunk = localLeftover
                 while chunk.count < frameSize {
-                    let more = handle.readData(ofLength: frameSize - chunk.count)
+                    // Poll with timeout so a quiet pipe becomes a stall, not a forever block.
+                    guard let more = Self.readWithTimeout(
+                        handle: handle,
+                        maxLength: frameSize - chunk.count,
+                        timeoutMs: Int32(Self.effectiveStallTimeout * 1000)
+                    ) else {
+                        lifecycle.async {
+                            guard self.generation == gen, self.isRunning, !self.intentionalStop else { return }
+                            self.lastError = "video stall: read timeout"
+                            self.tearDownChildLocked(wait: true)
+                            self.handleFailureLocked(message: self.lastError ?? "read timeout")
+                        }
+                        return
+                    }
                     if more.isEmpty {
-                        leftover = chunk
+                        localLeftover = chunk
                         return
                     }
                     chunk.append(more)
                 }
                 let frameData = chunk.prefix(frameSize)
-                leftover = Data(chunk.dropFirst(frameSize))
+                localLeftover = Data(chunk.dropFirst(frameSize))
+                lifecycle.async {
+                    guard self.generation == gen else { return }
+                    self.leftover = localLeftover
+                }
                 if let pb = copyIntoPooledPixelBuffer(frameData),
                    let sb = makeSampleBuffer(from: pb) {
                     frameSlot.store(sb)
+                    lifecycle.async {
+                        guard self.generation == gen else { return }
+                        self.lastFrameAt = CACurrentMediaTime()
+                    }
                     sampleDelegate?.videoSource(self, didOutput: sb, mirrored: mirrored)
                     delegate?.frameSource(self, didOutput: sb, orientation: .up)
                 }
             }
         }
+    }
+
+    /// Non-blocking-ish read: poll the fd, then read. `nil` means timeout/error.
+    public static func readWithTimeout(handle: FileHandle, maxLength: Int, timeoutMs: Int32) -> Data? {
+        var pfd = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        let rc = poll(&pfd, 1, timeoutMs)
+        if rc == 0 { return nil }
+        if rc < 0 { return nil }
+        if pfd.revents & Int16(POLLIN) == 0 { return nil }
+        return handle.readData(ofLength: maxLength)
     }
 
     private func ensurePixelBufferPool() {
@@ -277,7 +458,6 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
             }
         }
         if pb == nil {
-            // Pool exhausted — still avoid unbounded growth by creating one IOSurface buffer.
             let attrs: [CFString: Any] = [
                 kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
             ]
@@ -345,20 +525,13 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
             where FileManager.default.isExecutableFile(atPath: candidate) {
             return candidate
         }
-        if let which = try? runWhich("ffmpeg"), !which.isEmpty { return which }
-        return ffmpegPath
-    }
-
-    private func runWhich(_ name: String) throws -> String {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/which")
-        proc.arguments = [name]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        try proc.run()
-        proc.waitUntilExit()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let which = FFmpegLifecycle.runAndReadStdout(
+            executable: "/usr/bin/which",
+            arguments: ["ffmpeg"]
+        )
+        let path = String(data: which.stdout, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return path.isEmpty ? ffmpegPath : path
     }
 }
 

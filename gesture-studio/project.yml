@@ -43,6 +43,11 @@ targets:
     platform: macOS
     sources:
       - path: GestureStudioTests
+        excludes:
+          - Fixtures/**
+      - path: GestureStudioTests/Fixtures
+        type: folder
+        buildPhase: none
     dependencies:
       - target: GestureStudio
     settings:

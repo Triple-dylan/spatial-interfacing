@@ -5,28 +5,33 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject private var controller: StudioController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var keyMonitor: Any?
 
     var body: some View {
         ZStack {
-            switch controller.inputMode {
-            case .huskyLens, .replay, .devFile:
-                studioBody
-            case .faceTimeVision:
-                switch controller.cameraAccess {
-                case .authorized:
+            if controller.singletonBlocked {
+                blockedBody
+            } else {
+                switch controller.inputMode {
+                case .huskyLens, .replay, .devFile:
                     studioBody
-                case .notDetermined:
-                    ProgressView("Requesting camera…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color.black)
-                case .denied, .restricted, .unavailable:
-                    CameraDeniedView(
-                        access: controller.cameraAccess,
-                        onOpenSettings: { controller.openCameraSettings() },
-                        onRetry: {
-                            Task { await controller.bootstrap() }
-                        }
-                    )
+                case .faceTimeVision:
+                    switch controller.cameraAccess {
+                    case .authorized:
+                        studioBody
+                    case .notDetermined:
+                        ProgressView("Requesting camera…")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(Color.black)
+                    case .denied, .restricted, .unavailable:
+                        CameraDeniedView(
+                            access: controller.cameraAccess,
+                            onOpenSettings: { controller.openCameraSettings() },
+                            onRetry: {
+                                Task { await controller.bootstrap() }
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -40,11 +45,30 @@ struct ContentView: View {
             await controller.bootstrap()
         }
         .onAppear {
-            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard keyMonitor == nil else { return }
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 handleKey(event)
                 return event
             }
         }
+        .onDisappear {
+            if let keyMonitor {
+                NSEvent.removeMonitor(keyMonitor)
+                self.keyMonitor = nil
+            }
+        }
+    }
+
+    private var blockedBody: some View {
+        VStack(spacing: 12) {
+            Text(controller.fatalInputError ?? "Another Gesture Studio instance is already running.")
+                .font(.system(size: 14, design: .monospaced))
+                .foregroundStyle(.red.opacity(0.95))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black)
     }
 
     private var studioBody: some View {
@@ -93,7 +117,9 @@ struct ContentView: View {
                                 .foregroundStyle(.white)
                         }
                         Spacer()
-                        footerPill
+                        if !controller.singletonBlocked {
+                            footerPill
+                        }
                     }
                     .padding(16)
                 }
@@ -152,6 +178,7 @@ struct ContentView: View {
     }
 
     private func handleKey(_ event: NSEvent) {
+        guard !controller.singletonBlocked else { return }
         guard let chars = event.charactersIgnoringModifiers?.lowercased() else { return }
         switch chars {
         case "m": controller.toggleMirror()

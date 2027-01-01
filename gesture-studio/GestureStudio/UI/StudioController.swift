@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Combine
 import CoreVideo
+import Darwin
 import Foundation
 import QuartzCore
 import SwiftUI
@@ -28,6 +29,7 @@ public final class StudioController: ObservableObject {
     @Published public var draftWindow: WindowDraft?
     @Published public var perfText = ""
     @Published public var fatalInputError: String?
+    @Published public var singletonBlocked = false
 
     public let visionFrameSource = AVCaptureFrameSource()
     public let pipeline = HandPosePipeline()
@@ -57,13 +59,23 @@ public final class StudioController: ObservableObject {
     private var lastOverlayTime: TimeInterval = 0
     private var frameTimingMs: [Double] = []
     private var videoFrameCounter: Int = 0
+    private var bootstrapped = false
+    private var didShutdown = false
+
+    /// Coalesce CVDisplayLink → main: at most one pending tick.
+    nonisolated(unsafe) private let tickPending = AtomicBool()
+
+    private var perfTimer: DispatchSourceTimer?
+    private let perfQueue = DispatchQueue(label: "com.dylandahl.gesturestudio.perf")
+    private var cachedCPU: Double = 0
+    private var cachedThreads: Int = 0
+    private var cachedFFmpegChildren: Int = 0
 
     public init() {
         visionFrameSource.delegate = self
         videoSource.delegate = self
         videoSource.sampleDelegate = self
         pipeline.onVisionMs = { [weak self] ms in
-            // Bounded hop from Vision queue — not per MQTT/ffmpeg frame.
             DispatchQueue.main.async {
                 self?.visionTimes.append(ms)
                 if let self, self.visionTimes.count > 120 {
@@ -75,18 +87,27 @@ public final class StudioController: ObservableObject {
         cameraAccess = CameraPermission.currentAccess()
     }
 
+    /// Idempotent bootstrap — safe if `.task` / retry fire more than once.
     public func bootstrap() async {
+        guard !bootstrapped else { return }
+        guard !didShutdown else { return }
+
         if !RuntimeContext.isRunningTests {
             if !singletonLock.acquire() {
+                singletonBlocked = true
                 fatalInputError = "Another Gesture Studio instance is already running."
                 connectionStatus = fatalInputError ?? "singleton lock failed"
                 StudioLogger.shared.logEvent("singleton_lock_failed")
+                bootstrapped = true
                 return
             }
-            // Always clear leftovers from prior crash-relaunches before touching the camera.
-            let killed = FFmpegLifecycle.killStaleHuskyFFmpeg()
-            if !killed.isEmpty {
-                StudioLogger.shared.logEvent("killed_stale_ffmpeg pids=\(killed)")
+            // Kill only our previously recorded child — off the main actor.
+            let recordURL = FFmpegLifecycle.defaultChildRecordURL
+            let killed = await Task.detached(priority: .utility) {
+                FFmpegLifecycle.killRecordedChild(recordURL: recordURL, signal: SIGKILL)
+            }.value
+            if let killed {
+                StudioLogger.shared.logEvent("killed_recorded_ffmpeg pid=\(killed)")
             }
         }
 
@@ -96,15 +117,25 @@ public final class StudioController: ObservableObject {
             StudioLogger.shared.logEvent("audio_start_failed \(error.localizedDescription)")
         }
         startDisplayLoop()
+        startPerfSampler()
+        bootstrapped = true
         await startCurrentInput()
     }
 
     public func shutdown() {
+        guard !didShutdown else { return }
+        didShutdown = true
+        stopDisplayLoop()
+        stopPerfSampler()
         stopCurrentInput()
+        // Wait for ffmpeg to die before releasing the singleton lock.
+        videoSource.stopAndWaitForChild()
         singletonLock.release()
+        bootstrapped = false
     }
 
     public func setInputMode(_ mode: InputSourceMode) {
+        guard !singletonBlocked else { return }
         guard mode != inputMode else { return }
         stopCurrentInput()
         inputMode = mode
@@ -122,6 +153,7 @@ public final class StudioController: ObservableObject {
     }
 
     private func startCurrentInput() async {
+        guard !singletonBlocked else { return }
         fatalInputError = nil
         huskyHands.viewSize = session.viewSize
         huskyHands.mirrored = mirrored
@@ -155,7 +187,6 @@ public final class StudioController: ObservableObject {
             cameraName = "Dev File \(url.lastPathComponent)"
             connectionStatus = "dev file"
             videoSource.setInput(.file(url))
-            // Optional JSONL alongside the video for gesture testing.
             if let replay = optionalReplayURL() {
                 let source = JSONLReplaySource(url: replay, handSource: huskyHands)
                 replaySource = source
@@ -273,20 +304,34 @@ public final class StudioController: ObservableObject {
         huskyHands.viewSize = v
     }
 
+    // MARK: - Display link (coalesced)
+
     private func startDisplayLoop() {
+        guard displayLink == nil else { return }
         var link: CVDisplayLink?
         CVDisplayLinkCreateWithActiveCGDisplays(&link)
         guard let link else { return }
         displayLink = link
         let callback: CVDisplayLinkOutputCallback = { _, _, _, _, _, context -> CVReturn in
             let controller = Unmanaged<StudioController>.fromOpaque(context!).takeUnretainedValue()
-            DispatchQueue.main.async {
-                controller.tickOverlay()
+            if controller.tickPending.testAndSet() {
+                DispatchQueue.main.async {
+                    controller.tickPending.clear()
+                    controller.tickOverlay()
+                }
             }
             return kCVReturnSuccess
         }
         CVDisplayLinkSetOutputCallback(link, callback, Unmanaged.passUnretained(self).toOpaque())
         CVDisplayLinkStart(link)
+    }
+
+    private func stopDisplayLoop() {
+        if let displayLink {
+            CVDisplayLinkStop(displayLink)
+        }
+        displayLink = nil
+        tickPending.clear()
     }
 
     private func tickOverlay() {
@@ -301,14 +346,12 @@ public final class StudioController: ObservableObject {
         }
         lastOverlayTime = now
 
-        // Pull newest video sample without per-frame Task spam.
         if showsPixelPreview, let sample = videoSource.takeLatestSample() {
             pixelStore.enqueue(sample)
             videoFrameCounter &+= 1
             cameraFrameTimes.append(now)
         }
 
-        // Poll MQTT status (serial consumer owns the inbox).
         if inputMode == .huskyLens || inputMode == .devFile {
             let status = huskyHands.currentStatus()
             if status != connectionStatus,
@@ -316,7 +359,7 @@ public final class StudioController: ObservableObject {
                videoSource.lastError == nil {
                 connectionStatus = status
             }
-            if let err = videoSource.lastError, reconnectExhausted(statusText: connectionStatus) || status.contains("failed after") {
+            if let err = videoSource.lastError, status.contains("failed after") || err.contains("failed after") {
                 fatalInputError = err
                 connectionStatus = err
             }
@@ -339,11 +382,7 @@ public final class StudioController: ObservableObject {
             tracks = peek.tracks
         }
 
-        updatePerf(now: now)
-    }
-
-    private func reconnectExhausted(statusText: String) -> Bool {
-        statusText.contains("failed after")
+        updatePerfHUD(now: now)
     }
 
     private func activeMailbox() -> HandFrameMailbox {
@@ -369,7 +408,34 @@ public final class StudioController: ObservableObject {
         }
     }
 
-    private func updatePerf(now: TimeInterval) {
+    // MARK: - Perf (background, every 2s)
+
+    private func startPerfSampler() {
+        stopPerfSampler()
+        let timer = DispatchSource.makeTimerSource(queue: perfQueue)
+        timer.schedule(deadline: .now() + 2.0, repeating: 2.0)
+        timer.setEventHandler { [weak self] in
+            let cpu = ProcessMetrics.appCPUPercent()
+            let threads = ProcessMetrics.threadCount()
+            let kids = FFmpegLifecycle.recordedChildAliveCount()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.cachedCPU = cpu
+                self.cachedThreads = threads
+                self.cachedFFmpegChildren = kids
+                self.writePerfSample()
+            }
+        }
+        timer.resume()
+        perfTimer = timer
+    }
+
+    private func stopPerfSampler() {
+        perfTimer?.cancel()
+        perfTimer = nil
+    }
+
+    private func updatePerfHUD(now: TimeInterval) {
         cameraFrameTimes = cameraFrameTimes.filter { now - $0 < 1.0 }
         let camFPS = Double(cameraFrameTimes.count)
         let kpMsgs: Double
@@ -379,35 +445,42 @@ public final class StudioController: ObservableObject {
         case .faceTimeVision:
             kpMsgs = 0
         }
-        let overlayFPS = Double(overlayFrameTimes.count)
-        let sorted = visionTimes.sorted()
-        let p50 = percentile(sorted, 0.50)
-        let p95 = percentile(sorted, 0.95)
-        let timingSorted = frameTimingMs.sorted()
-        let frameP50 = percentile(timingSorted, 0.50)
-        let frameP95 = percentile(timingSorted, 0.95)
-        let cpu = ProcessMetrics.appCPUPercent()
-        let threads = ProcessMetrics.threadCount()
-        let ffmpegKids = FFmpegLifecycle.countHuskyFFmpegChildren()
+        let frameP50 = percentile(frameTimingMs.sorted(), 0.50)
         if showPerf {
             let pluck = pluckEngine.lastPluckLatencyMs.map { String(format: "%.1fms", $0) } ?? "n/a"
             perfText = String(
                 format: "kp %.0f/s  video %.0f  cpu %.0f%%  thr %d  ffmpeg %d  frame p50 %.1f  pluck %@",
-                kpMsgs, camFPS, cpu, threads, ffmpegKids, frameP50, pluck
+                kpMsgs, camFPS, cachedCPU, cachedThreads, cachedFFmpegChildren, frameP50, pluck
             )
         }
+    }
+
+    private func writePerfSample() {
+        let now = CACurrentMediaTime()
+        cameraFrameTimes = cameraFrameTimes.filter { now - $0 < 1.0 }
+        let camFPS = Double(cameraFrameTimes.count)
+        let kpMsgs: Double
+        switch inputMode {
+        case .huskyLens, .replay, .devFile:
+            kpMsgs = huskyHands.keypointMessagesPerSecond(now: now)
+        case .faceTimeVision:
+            kpMsgs = 0
+        }
+        let overlayFPS = Double(overlayFrameTimes.filter { now - $0 < 1.0 }.count)
+        let sorted = visionTimes.sorted()
+        let timingSorted = frameTimingMs.sorted()
         StudioLogger.shared.maybeWritePerf(
             keypointMsgsPerSec: kpMsgs,
             cameraFPS: camFPS,
-            frameTimingP50: frameP50,
-            frameTimingP95: frameP95,
-            visionP50: p50,
-            visionP95: p95,
+            frameTimingP50: percentile(timingSorted, 0.50),
+            frameTimingP95: percentile(timingSorted, 0.95),
+            visionP50: percentile(sorted, 0.50),
+            visionP95: percentile(sorted, 0.95),
             overlayFPS: overlayFPS,
             pluckLatencyMs: pluckEngine.lastPluckLatencyMs,
-            appCPUPercent: cpu,
-            threadCount: threads,
-            ffmpegChildCount: ffmpegKids
+            appCPUPercent: cachedCPU,
+            threadCount: cachedThreads,
+            ffmpegChildCount: cachedFFmpegChildren
         )
     }
 
@@ -424,7 +497,6 @@ extension StudioController: FrameSourceDelegate {
         didOutput sampleBuffer: CMSampleBuffer,
         orientation: CGImagePropertyOrientation
     ) {
-        // Vision only for FaceTime fallback — never run a Mac hand detector on HuskyLens video.
         if source is AVCaptureFrameSource {
             pipeline.process(sampleBuffer: sampleBuffer, orientation: orientation)
             let t = CACurrentMediaTime()
@@ -432,7 +504,6 @@ extension StudioController: FrameSourceDelegate {
                 self.cameraFrameTimes.append(t)
             }
         }
-        // HuskyLens samples are taken via takeLatestSample() on the display link.
     }
 
     public nonisolated func frameSource(_ source: FrameSource, didFail error: Error) {
@@ -440,7 +511,6 @@ extension StudioController: FrameSourceDelegate {
         DispatchQueue.main.async {
             StudioLogger.shared.logEvent("frame_source_error \(message)")
             self.connectionStatus = message
-            // Only hard-stop the UI after the capped reconnect budget is spent.
             if message.contains("failed after") {
                 self.fatalInputError = message
             }
@@ -454,8 +524,6 @@ extension StudioController: SampleBufferFrameDelegate {
         didOutput sampleBuffer: CMSampleBuffer,
         mirrored: Bool
     ) {
-        // Depth-1 slot already updated inside the source. Display link drains it.
-        // Avoid MainActor Tasks here — that path melted the machine at 42161be.
         _ = sampleBuffer
         _ = mirrored
     }

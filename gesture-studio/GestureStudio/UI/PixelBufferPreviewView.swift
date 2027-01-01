@@ -10,9 +10,7 @@ struct PixelBufferPreviewView: NSViewRepresentable {
     @ObservedObject var store: SampleBufferStore
 
     func makeNSView(context: Context) -> SampleBufferHostView {
-        let view = SampleBufferHostView()
-        view.wantsLayer = true
-        return view
+        SampleBufferHostView()
     }
 
     func updateNSView(_ nsView: SampleBufferHostView, context: Context) {
@@ -57,7 +55,6 @@ public final class SampleBufferStore: ObservableObject {
     }
 }
 
-/// Back-compat alias used by older call sites / docs.
 public typealias PixelBufferStore = SampleBufferStore
 
 final class SampleBufferHostView: NSView {
@@ -66,11 +63,13 @@ final class SampleBufferHostView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true
-        layer = CALayer()
-        layer?.backgroundColor = NSColor.black.cgColor
+        // Layer-hosting views must assign `layer` BEFORE `wantsLayer = true`.
+        let root = CALayer()
+        root.backgroundColor = NSColor.black.cgColor
+        self.layer = root
+        self.wantsLayer = true
         displayLayer.videoGravity = .resizeAspectFill
-        layer?.addSublayer(displayLayer)
+        root.addSublayer(displayLayer)
         applyMirrorLayout()
     }
 
@@ -82,6 +81,7 @@ final class SampleBufferHostView: NSView {
         if displayLayer.status == .failed {
             displayLayer.flushAndRemoveImage()
         }
+        guard displayLayer.isReadyForMoreMediaData else { return }
         displayLayer.enqueue(sample)
     }
 
@@ -92,7 +92,6 @@ final class SampleBufferHostView: NSView {
 
     func applyMirrorLayout() {
         let layout = MirrorGeometry.displayLayerLayout(viewBounds: bounds, mirrored: mirrored)
-        // Avoid implicit animations shifting the layer during resize.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         displayLayer.bounds = layout.bounds
