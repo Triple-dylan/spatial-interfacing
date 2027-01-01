@@ -16,7 +16,7 @@ final class FFmpegChildLifecycleTests: XCTestCase {
             .appendingPathComponent("gs-ffmpeg-record-\(UUID().uuidString).json")
         setenv("FAKE_FFMPEG_FRAMES", "2", 1)
         setenv("FAKE_FFMPEG_HANG", "1", 1)
-        setenv("FAKE_FFMPEG_STDERR_BYTES", "8192", 1)
+        setenv("FAKE_FFMPEG_STDERR_BYTES", "70000", 1)
         setenv("FAKE_FFMPEG_IGNORE_TERM", "0", 1)
         setenv("FAKE_FFMPEG_STALL_AFTER", "0", 1)
     }
@@ -26,46 +26,92 @@ final class FFmpegChildLifecycleTests: XCTestCase {
         try super.tearDownWithError()
     }
 
-    func testSingleChildAndCleanTeardownLeavesNoOrphan() throws {
+    func testSingleChildStartsTwiceAndCleanTeardownLeavesNoOrphan() throws {
         let source = makeSource()
         try source.start()
 
-        let pid = waitForChildPID(source: source, timeout: 2)
-        XCTAssertNotNil(pid)
+        let pid1 = waitForChildPID(source: source, timeout: 2)
+        XCTAssertNotNil(pid1)
         XCTAssertEqual(FFmpegLifecycle.recordedChildAliveCount(recordURL: recordURL), 1)
-
-        // Exactly one live recorded child.
         XCTAssertTrue(FFmpegLifecycle.recordMatchesLiveProcess(FFmpegLifecycle.loadChildRecord(from: recordURL)!))
+
+        // Stderr flood (>64KB) must be drained so spawn/read is not blocked.
+        let drainDeadline = Date().addingTimeInterval(2.0)
+        while Date() < drainDeadline, source.stderrAcceptedBytes < 1024 {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        XCTAssertGreaterThan(source.stderrAcceptedBytes, 0, "stderr drain should accept spew")
 
         source.stopAndWaitForChild()
         Thread.sleep(forTimeInterval: 0.2)
         XCTAssertEqual(FFmpegLifecycle.recordedChildAliveCount(recordURL: recordURL), 0)
-        if let pid {
-            XCTAssertNotEqual(0, Darwin.kill(pid, 0)) // ESRCH expected
+        if let pid1 {
+            XCTAssertNotEqual(0, Darwin.kill(pid1, 0)) // ESRCH expected
+        }
+
+        // Must actually start a second time after a clean stop.
+        try source.start()
+        let pid2 = waitForChildPID(source: source, timeout: 2)
+        XCTAssertNotNil(pid2, "second start must spawn a child")
+        XCTAssertEqual(FFmpegLifecycle.recordedChildAliveCount(recordURL: recordURL), 1)
+
+        source.stopAndWaitForChild()
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertEqual(FFmpegLifecycle.recordedChildAliveCount(recordURL: recordURL), 0)
+        if let pid2 {
+            XCTAssertNotEqual(0, Darwin.kill(pid2, 0))
         }
     }
 
-    func testStallTimeoutTriggersRestartPathWithoutOrphan() throws {
+    func testStallTimeoutTriggersRestartAndRetryCap() throws {
         setenv("FAKE_FFMPEG_STALL_AFTER", "1", 1)
         setenv("FAKE_FFMPEG_FRAMES", "5", 1)
+        setenv("FAKE_FFMPEG_STDERR_BYTES", "70000", 1)
 
-        let source = makeSource()
+        let source = makeSource(maxReconnectFailures: 2)
         var failures: [String] = []
-        let delegate = FailRecorder { failures.append($0) }
+        let lock = NSLock()
+        let delegate = FailRecorder {
+            lock.lock()
+            failures.append($0)
+            lock.unlock()
+        }
         source.delegate = delegate
         try source.start()
-        _ = waitForChildPID(source: source, timeout: 2)
+        let pid1 = waitForChildPID(source: source, timeout: 2)
+        XCTAssertNotNil(pid1)
 
-        // Wait for stall (~0.8s) + reconnect scheduling message.
-        let deadline = Date().addingTimeInterval(3.0)
-        while Date() < deadline, failures.isEmpty {
+        // Wait for stall (~0.8s) + reconnect schedule + replacement child.
+        var pid2: Int32?
+        let restartDeadline = Date().addingTimeInterval(5.0)
+        while Date() < restartDeadline {
+            if let p = source.activeChildPID, let pid1, p != pid1 {
+                pid2 = p
+                break
+            }
             Thread.sleep(forTimeInterval: 0.05)
         }
-        XCTAssertFalse(failures.isEmpty, "expected stall/reconnect failure")
+        lock.lock()
+        let failureCopy = failures
+        lock.unlock()
         XCTAssertTrue(
-            failures.contains(where: { $0.contains("stall") || $0.contains("reconnect") || $0.contains("timeout") }),
-            failures.joined(separator: " | ")
+            failureCopy.contains(where: { $0.contains("reconnect") && ($0.contains("stall") || $0.contains("timeout")) }),
+            "expected stall reconnect message, got: \(failureCopy.joined(separator: " | "))"
         )
+        XCTAssertNotNil(pid2, "stall must restart with a new child PID")
+
+        // Cap: after maxReconnectFailures scheduled reconnects, next stall → "failed after".
+        let capDeadline = Date().addingTimeInterval(14.0)
+        var sawCap = false
+        while Date() < capDeadline {
+            lock.lock()
+            sawCap = failures.contains(where: { $0.contains("failed after") })
+            lock.unlock()
+            if sawCap { break }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        XCTAssertTrue(sawCap, "expected retry cap after \(source.maxReconnectFailures) attempts")
+        XCTAssertEqual(source.reconnectFailureCount, source.maxReconnectFailures)
 
         source.stopAndWaitForChild()
         Thread.sleep(forTimeInterval: 0.2)
@@ -75,6 +121,7 @@ final class FFmpegChildLifecycleTests: XCTestCase {
     func testSIGKILLFallbackWhenChildIgnoresSIGTERM() throws {
         setenv("FAKE_FFMPEG_IGNORE_TERM", "1", 1)
         setenv("FAKE_FFMPEG_FRAMES", "1", 1)
+        setenv("FAKE_FFMPEG_STDERR_BYTES", "0", 1)
 
         let source = makeSource()
         try source.start()
@@ -96,13 +143,14 @@ final class FFmpegChildLifecycleTests: XCTestCase {
         XCTAssertFalse(FFmpegLifecycle.recordMatchesLiveProcess(record))
     }
 
-    private func makeSource() -> FFmpegRTSPVideoSource {
+    private func makeSource(maxReconnectFailures: Int = 5) -> FFmpegRTSPVideoSource {
         FFmpegRTSPVideoSource(
             url: URL(string: "rtsp://192.168.88.1:8554/live")!,
             ffmpegPath: fakeFFmpeg,
             childRecordURL: recordURL,
             stallTimeout: 0.8,
-            killGraceSeconds: 0.4
+            killGraceSeconds: 0.4,
+            maxReconnectFailures: maxReconnectFailures
         )
     }
 
@@ -132,4 +180,3 @@ private final class FailRecorder: FrameSourceDelegate {
         handler(error.localizedDescription)
     }
 }
-

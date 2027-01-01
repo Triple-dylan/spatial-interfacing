@@ -87,6 +87,26 @@ public final class StudioController: ObservableObject {
         cameraAccess = CameraPermission.currentAccess()
     }
 
+    /// Retry FaceTime permission after the user flips System Settings.
+    /// Unlike `bootstrap()`, this still re-checks access once already bootstrapped.
+    public func retryCameraAccess() async {
+        guard !singletonBlocked else { return }
+        guard !didShutdown else { return }
+        cameraAccess = CameraPermission.currentAccess()
+        if cameraAccess == .notDetermined {
+            let ok = await CameraPermission.requestAccess()
+            cameraAccess = ok ? .authorized : .denied
+        } else {
+            cameraAccess = CameraPermission.currentAccess()
+        }
+        guard cameraAccess == .authorized else { return }
+        if bootstrapped {
+            await startCurrentInput()
+        } else {
+            await bootstrap()
+        }
+    }
+
     /// Idempotent bootstrap — safe if `.task` / retry fire more than once.
     public func bootstrap() async {
         guard !bootstrapped else { return }

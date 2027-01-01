@@ -1,0 +1,171 @@
+import Foundation
+import Network
+import XCTest
+@testable import GestureStudio
+
+/// Exercises `MQTTClient311` against a local TCP fake broker (no real HuskyLens).
+final class MQTTClientIntegrationTests: XCTestCase {
+    func testClientConnectsReceivesConnackAndSubscribes() throws {
+        let broker = try FakeMQTTBroker()
+        defer { broker.stop() }
+        let port = try broker.waitForPort(timeout: 2)
+
+        let connected = expectation(description: "connack")
+        let client = MQTTClient311(config: .init(
+            host: "127.0.0.1",
+            port: port,
+            username: nil,
+            password: nil,
+            clientID: "gs-test",
+            keepAlive: 30,
+            maxReconnectFailures: 3,
+            connectTimeout: 2,
+            healthySecondsBeforeReset: 0.2
+        ))
+        var states: [String] = []
+        let lock = NSLock()
+        client.onState = { state in
+            lock.lock()
+            states.append(state)
+            lock.unlock()
+            if state == "connack" {
+                connected.fulfill()
+            }
+        }
+        client.subscribe("usr/result/8")
+        client.start()
+        defer { client.stop() }
+
+        wait(for: [connected], timeout: 3)
+        XCTAssertTrue(broker.acceptedConnection, "broker should accept TCP")
+        XCTAssertTrue(broker.sawConnect, "broker should see MQTT CONNECT")
+        lock.lock()
+        let snapshot = states
+        lock.unlock()
+        XCTAssertTrue(snapshot.contains("connack"), snapshot.joined(separator: ","))
+    }
+
+    func testExplicitRestartResetsRetryCount() throws {
+        // Bind then close so we know the port is unoccupied.
+        let probe = try FakeMQTTBroker()
+        let closedPort = try probe.waitForPort(timeout: 2)
+        probe.stop()
+        Thread.sleep(forTimeInterval: 0.1)
+
+        let client = MQTTClient311(config: .init(
+            host: "127.0.0.1",
+            port: closedPort,
+            username: nil,
+            password: nil,
+            clientID: "gs-retry",
+            keepAlive: 30,
+            maxReconnectFailures: 2,
+            connectTimeout: 0.25,
+            healthySecondsBeforeReset: 10
+        ))
+        defer { client.stop() }
+
+        let failed = expectation(description: "exhausted")
+        failed.assertForOverFulfill = false
+        client.onState = { state in
+            if state.contains("failed after") {
+                failed.fulfill()
+            }
+        }
+        client.start()
+        wait(for: [failed], timeout: 6)
+        XCTAssertGreaterThanOrEqual(client.reconnectFailureCount, 1)
+
+        // Explicit stop + start must reset the retry counter.
+        client.stop()
+        Thread.sleep(forTimeInterval: 0.2)
+        client.start()
+        let deadline = Date().addingTimeInterval(0.2)
+        var sawReset = false
+        while Date() < deadline {
+            if client.reconnectFailureCount == 0 {
+                sawReset = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        XCTAssertTrue(sawReset, "explicit restart must reset MQTT retry count")
+    }
+}
+
+// MARK: - Fake broker
+
+private final class FakeMQTTBroker {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "com.dylandahl.gesturestudio.fake-mqtt-broker")
+    private(set) var acceptedConnection = false
+    private(set) var sawConnect = false
+    private var portValue: UInt16?
+
+    init() throws {
+        listener = try NWListener(using: .tcp, on: .any)
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.handle(connection)
+        }
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            if case .ready = state {
+                if let port = self.listener.port?.rawValue {
+                    self.portValue = port
+                }
+                ready.signal()
+            }
+        }
+        listener.start(queue: queue)
+        let waitResult = ready.wait(timeout: .now() + 2)
+        if waitResult != .success {
+            listener.cancel()
+            throw NSError(domain: "FakeMQTTBroker", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "listener did not become ready",
+            ])
+        }
+    }
+
+    func waitForPort(timeout: TimeInterval) throws -> UInt16 {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let portValue { return portValue }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        if let portValue { return portValue }
+        throw NSError(domain: "FakeMQTTBroker", code: 2, userInfo: [
+            NSLocalizedDescriptionKey: "no port",
+        ])
+    }
+
+    func stop() {
+        listener.cancel()
+    }
+
+    private func handle(_ connection: NWConnection) {
+        acceptedConnection = true
+        connection.start(queue: queue)
+        receive(on: connection)
+    }
+
+    private func receive(on connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, _ in
+            guard let self else { return }
+            if let data, !data.isEmpty {
+                // MQTT CONNECT starts with 0x10
+                if data[data.startIndex] & 0xF0 == 0x10 {
+                    self.sawConnect = true
+                    // CONNACK: type 0x20, remaining length 2, flags 0, return code 0
+                    let connack = Data([0x20, 0x02, 0x00, 0x00])
+                    connection.send(content: connack, completion: .contentProcessed { _ in })
+                }
+            }
+            if isComplete {
+                connection.cancel()
+                return
+            }
+            self.receive(on: connection)
+        }
+    }
+}

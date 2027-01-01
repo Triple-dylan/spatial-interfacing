@@ -28,7 +28,7 @@ struct ContentView: View {
                             access: controller.cameraAccess,
                             onOpenSettings: { controller.openCameraSettings() },
                             onRetry: {
-                                Task { await controller.bootstrap() }
+                                Task { await controller.retryCameraAccess() }
                             }
                         )
                     }
