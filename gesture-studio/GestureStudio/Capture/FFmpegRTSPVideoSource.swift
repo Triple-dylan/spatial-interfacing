@@ -179,6 +179,8 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: path)
         proc.arguments = args
+        // Snapshot the current environment so XCTest setenv() values reach the child.
+        proc.environment = ProcessInfo.processInfo.environment
 
         let stdin = Pipe()
         let stdout = Pipe()

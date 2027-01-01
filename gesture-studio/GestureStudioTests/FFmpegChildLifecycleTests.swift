@@ -6,28 +6,28 @@ import XCTest
 
 final class FFmpegChildLifecycleTests: XCTestCase {
     private var recordURL: URL!
-    private var fakeFFmpeg: String!
+    private var wrapperURLs: [URL] = []
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        fakeFFmpeg = Self.fixturePath("fake-ffmpeg.sh")
-        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: fakeFFmpeg), "missing fake-ffmpeg")
+        let fixture = Self.fixturePath("fake-ffmpeg.sh")
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: fixture), "missing fake-ffmpeg")
         recordURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("gs-ffmpeg-record-\(UUID().uuidString).json")
-        setenv("FAKE_FFMPEG_FRAMES", "2", 1)
-        setenv("FAKE_FFMPEG_HANG", "1", 1)
-        setenv("FAKE_FFMPEG_STDERR_BYTES", "70000", 1)
-        setenv("FAKE_FFMPEG_IGNORE_TERM", "0", 1)
-        setenv("FAKE_FFMPEG_STALL_AFTER", "0", 1)
+        wrapperURLs = []
     }
 
     override func tearDownWithError() throws {
         FFmpegLifecycle.clearChildRecord(at: recordURL)
+        for url in wrapperURLs {
+            try? FileManager.default.removeItem(at: url)
+        }
+        wrapperURLs = []
         try super.tearDownWithError()
     }
 
     func testSingleChildStartsTwiceAndCleanTeardownLeavesNoOrphan() throws {
-        let source = makeSource()
+        let source = try makeSource()
         try source.start()
 
         let pid1 = waitForChildPID(source: source, timeout: 2)
@@ -36,8 +36,8 @@ final class FFmpegChildLifecycleTests: XCTestCase {
         XCTAssertTrue(FFmpegLifecycle.recordMatchesLiveProcess(FFmpegLifecycle.loadChildRecord(from: recordURL)!))
 
         // Stderr flood (>64KB) must be drained so spawn/read is not blocked.
-        let drainDeadline = Date().addingTimeInterval(2.0)
-        while Date() < drainDeadline, source.stderrAcceptedBytes < 1024 {
+        let drainDeadline = Date().addingTimeInterval(5.0)
+        while Date() < drainDeadline, source.stderrAcceptedBytes < 65536 {
             Thread.sleep(forTimeInterval: 0.02)
         }
         XCTAssertGreaterThanOrEqual(
@@ -68,11 +68,12 @@ final class FFmpegChildLifecycleTests: XCTestCase {
     }
 
     func testStallTimeoutTriggersRestartAndRetryCap() throws {
-        setenv("FAKE_FFMPEG_STALL_AFTER", "1", 1)
-        setenv("FAKE_FFMPEG_FRAMES", "5", 1)
-        setenv("FAKE_FFMPEG_STDERR_BYTES", "70000", 1)
-
-        let source = makeSource(maxReconnectFailures: 2)
+        let source = try makeSource(
+            maxReconnectFailures: 2,
+            frames: 5,
+            stderrBytes: 70000,
+            stallAfter: 1
+        )
         var failures: [String] = []
         let lock = NSLock()
         let delegate = FailRecorder {
@@ -123,11 +124,7 @@ final class FFmpegChildLifecycleTests: XCTestCase {
     }
 
     func testSIGKILLFallbackWhenChildIgnoresSIGTERM() throws {
-        setenv("FAKE_FFMPEG_IGNORE_TERM", "1", 1)
-        setenv("FAKE_FFMPEG_FRAMES", "1", 1)
-        setenv("FAKE_FFMPEG_STDERR_BYTES", "0", 1)
-
-        let source = makeSource()
+        let source = try makeSource(frames: 1, stderrBytes: 0, ignoreTerm: true)
         try source.start()
         let pid = waitForChildPID(source: source, timeout: 2)
         XCTAssertNotNil(pid)
@@ -157,15 +154,56 @@ final class FFmpegChildLifecycleTests: XCTestCase {
         XCTAssertFalse(FFmpegLifecycle.recordMatchesLiveProcess(record))
     }
 
-    private func makeSource(maxReconnectFailures: Int = 5) -> FFmpegRTSPVideoSource {
-        FFmpegRTSPVideoSource(
+    private func makeSource(
+        maxReconnectFailures: Int = 5,
+        frames: Int = 2,
+        stderrBytes: Int = 70000,
+        ignoreTerm: Bool = false,
+        stallAfter: Int = 0
+    ) throws -> FFmpegRTSPVideoSource {
+        let path = try installFakeWrapper(
+            frames: frames,
+            stderrBytes: stderrBytes,
+            ignoreTerm: ignoreTerm,
+            stallAfter: stallAfter
+        )
+        return FFmpegRTSPVideoSource(
             url: URL(string: "rtsp://192.168.88.1:8554/live")!,
-            ffmpegPath: fakeFFmpeg,
+            ffmpegPath: path,
             childRecordURL: recordURL,
             stallTimeout: 0.8,
             killGraceSeconds: 0.4,
             maxReconnectFailures: maxReconnectFailures
         )
+    }
+
+    /// Per-test wrapper bakes FAKE_* exports so the child does not depend on XCTest setenv.
+    private func installFakeWrapper(
+        frames: Int,
+        stderrBytes: Int,
+        ignoreTerm: Bool,
+        stallAfter: Int
+    ) throws -> String {
+        let fixture = Self.fixturePath("fake-ffmpeg.sh")
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gs-fake-ffmpeg-\(UUID().uuidString).sh")
+        let body = """
+        #!/bin/bash
+        export FAKE_FFMPEG_FRAMES=\(frames)
+        export FAKE_FFMPEG_HANG=1
+        export FAKE_FFMPEG_STDERR_BYTES=\(stderrBytes)
+        export FAKE_FFMPEG_IGNORE_TERM=\(ignoreTerm ? 1 : 0)
+        export FAKE_FFMPEG_STALL_AFTER=\(stallAfter)
+        exec "\(fixture)" "$@"
+
+        """
+        try body.write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755],
+            ofItemAtPath: url.path
+        )
+        wrapperURLs.append(url)
+        return url.path
     }
 
     private func waitForChildPID(source: FFmpegRTSPVideoSource, timeout: TimeInterval) -> Int32? {
