@@ -86,6 +86,11 @@ select Hand Recognition on the camera if it persists. Checksum or timeout errors
 point to corrupted or missing serial data. Save the terminal output when reporting
 a problem.
 
+If `knock()` still fails after wiring and UART 115200 are confirmed, check the
+camera firmware version under **System Settings > Device Information** before
+flashing anything. Flashing firmware wipes the HuskyLens 2 USB drive (models and
+files).
+
 ## Controls
 
 - **1** Harp mode: pinch and sweep across strings to pluck
