@@ -55,30 +55,45 @@ struct GestureOverlayView: View {
         context.drawLayer { layer in
             layer.clip(to: shape)
             if !hasImage {
-                // No camera frame yet: dark plate so the bones still read as X-ray.
-                layer.fill(shape, with: .color(Color(red: 0.0, green: 0.05, blue: 0.12).opacity(0.85)))
+                // No camera frame yet: dark plate.
+                layer.fill(shape, with: .color(Color(red: 0.0, green: 0.05, blue: 0.08).opacity(0.85)))
             }
-            // Fine grid and a slow scan line sweeping down.
+            let t = Date().timeIntervalSinceReferenceDate
+            // Faint HUD grid.
             var grid = Path()
-            let step: CGFloat = 24
+            let step: CGFloat = 28
             var gx = r.minX + step
             while gx < r.maxX { grid.move(to: CGPoint(x: gx, y: r.minY)); grid.addLine(to: CGPoint(x: gx, y: r.maxY)); gx += step }
             var gy = r.minY + step
             while gy < r.maxY { grid.move(to: CGPoint(x: r.minX, y: gy)); grid.addLine(to: CGPoint(x: r.maxX, y: gy)); gy += step }
-            layer.stroke(grid, with: .color(cyan.opacity(0.035)), lineWidth: 0.5)
+            layer.stroke(grid, with: .color(cyan.opacity(0.07)), lineWidth: 0.5)
 
-            let phase = Date().timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4) / 2.4
+            // Scan line sweeping down with a soft glowing trail behind it.
+            let phase = t.truncatingRemainder(dividingBy: 2.2) / 2.2
             let scanY = r.minY + r.height * phase
-            let band = CGRect(x: r.minX, y: scanY - 18, width: r.width, height: 36)
-            layer.fill(Path(band), with: .linearGradient(
-                Gradient(colors: [cyan.opacity(0), cyan.opacity(0.09), cyan.opacity(0)]),
-                startPoint: CGPoint(x: r.midX, y: band.minY),
-                endPoint: CGPoint(x: r.midX, y: band.maxY)
+            let trail = min(110, r.height * 0.35)
+            let trailRect = CGRect(x: r.minX, y: scanY - trail, width: r.width, height: trail)
+            layer.fill(Path(trailRect), with: .linearGradient(
+                Gradient(colors: [cyan.opacity(0), cyan.opacity(0.16)]),
+                startPoint: CGPoint(x: r.midX, y: trailRect.minY),
+                endPoint: CGPoint(x: r.midX, y: trailRect.maxY)
             ))
+            var line = Path()
+            line.move(to: CGPoint(x: r.minX, y: scanY))
+            line.addLine(to: CGPoint(x: r.maxX, y: scanY))
+            layer.drawLayer { glow in
+                glow.addFilter(.blur(radius: 4))
+                glow.stroke(line, with: .color(cyan.opacity(0.9)), lineWidth: 4)
+            }
+            layer.stroke(line, with: .color(.white.opacity(0.85)), lineWidth: 1)
 
-            // Bones only inside the window.
-            for track in controller.tracks {
-                drawBones(track, context: &layer)
+            // Now and then a thin glitch band flickers across.
+            let tick = Int(t * 12)
+            let noise = Self.hash(tick &+ window.id &* 7919)
+            if noise > 0.93 {
+                let gyBand = r.minY + r.height * Self.hash(tick &* 31 &+ 17)
+                layer.fill(Path(CGRect(x: r.minX, y: gyBand, width: r.width, height: 2 + 4 * noise)),
+                           with: .color(cyan.opacity(0.22)))
             }
         }
 
@@ -134,77 +149,13 @@ struct GestureOverlayView: View {
         )
     }
 
-    /// Bones of the hand with a relative thickness (metacarpals and thumb are heavier).
-    private static let bones: [(JointIndex, JointIndex, Double)] = [
-        (.wrist, .thumbCMC, 1.25), (.thumbCMC, .thumbMP, 1.2), (.thumbMP, .thumbIP, 1.0), (.thumbIP, .thumbTip, 0.85),
-        (.wrist, .indexMCP, 1.15), (.indexMCP, .indexPIP, 1.0), (.indexPIP, .indexDIP, 0.85), (.indexDIP, .indexTip, 0.7),
-        (.wrist, .middleMCP, 1.15), (.middleMCP, .middlePIP, 1.05), (.middlePIP, .middleDIP, 0.9), (.middleDIP, .middleTip, 0.72),
-        (.wrist, .ringMCP, 1.1), (.ringMCP, .ringPIP, 1.0), (.ringPIP, .ringDIP, 0.85), (.ringDIP, .ringTip, 0.7),
-        (.wrist, .littleMCP, 1.05), (.littleMCP, .littlePIP, 0.9), (.littlePIP, .littleDIP, 0.75), (.littleDIP, .littleTip, 0.62),
-    ]
-
-    /// Radiograph bones: faint soft tissue around the hand, then each bone as a
-    /// pale tube that is brighter at its ends (like real bone density), with
-    /// knuckle caps. Drawn into a layer already clipped to the window.
-    private func drawBones(_ track: HandTrack, context: inout GraphicsContext) {
-        let hand = track.hand
-        // Scale bone width with hand size so near and far hands both read well.
-        let size = max(40, Geometry.dist(hand.joint(.wrist), hand.joint(.middleMCP)))
-        let unit = size * 0.085
-        let boneColor = Color(red: 0.86, green: 0.94, blue: 1.0)
-        let glow = Color(red: 0.55, green: 0.8, blue: 1.0)
-
-        // Soft tissue: a wide, faint silhouette of the whole hand.
-        var flesh = Path()
-        for (a, b, _) in Self.bones {
-            flesh.move(to: hand.joint(a).cgPoint)
-            flesh.addLine(to: hand.joint(b).cgPoint)
-        }
-        context.drawLayer { layer in
-            layer.addFilter(.blur(radius: unit * 2.2))
-            layer.stroke(flesh, with: .color(glow.opacity(0.16)),
-                         style: StrokeStyle(lineWidth: unit * 7, lineCap: .round, lineJoin: .round))
-        }
-
-        for (a, b, weight) in Self.bones {
-            let p0 = hand.joint(a)
-            let p1 = hand.joint(b)
-            let len = Geometry.dist(p0, p1)
-            guard len > 1 else { continue }
-            // Pull each bone in slightly from the joint so knuckles show as gaps.
-            let inset = min(len * 0.12, unit * 0.9)
-            let dir = (p1 - p0) * (1 / len)
-            let s0 = p0 + dir * inset
-            let s1 = p1 - dir * inset
-            var bone = Path()
-            bone.move(to: s0.cgPoint)
-            bone.addLine(to: s1.cgPoint)
-            let width = unit * weight
-            context.drawLayer { layer in
-                layer.addFilter(.blur(radius: width * 0.9))
-                layer.stroke(bone, with: .color(glow.opacity(0.55)),
-                             style: StrokeStyle(lineWidth: width * 2.2, lineCap: .round))
-            }
-            context.stroke(bone, with: .color(boneColor.opacity(0.78)),
-                           style: StrokeStyle(lineWidth: width, lineCap: .round))
-            // Denser, brighter bone ends.
-            for end in [s0, s1] {
-                let r = width * 0.62
-                context.fill(Path(ellipseIn: CGRect(x: end.x - r, y: end.y - r, width: r * 2, height: r * 2)),
-                             with: .color(.white.opacity(0.92)))
-            }
-        }
-
-        // Carpal bones: a few pale ovals around the wrist.
-        let wrist = hand.joint(.wrist)
-        let towardHand = (hand.joint(.middleMCP) - wrist) * 0.22
-        for k in -1...1 {
-            let side = Vec2(-towardHand.y, towardHand.x) * (Double(k) * 0.55)
-            let c = wrist + towardHand + side
-            let r = unit * 0.75
-            context.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r * 0.8, width: r * 2, height: r * 1.6)),
-                         with: .color(boneColor.opacity(0.55)))
-        }
+    /// Cheap repeatable noise in 0...1.
+    static func hash(_ n: Int) -> Double {
+        var x = UInt64(bitPattern: Int64(n)) &* 0x9E37_79B9_7F4A_7C15
+        x ^= x >> 29
+        x = x &* 0xBF58_476D_1CE4_E5B9
+        x ^= x >> 32
+        return Double(x % 10_000) / 10_000
     }
 
     // MARK: - Neon strings

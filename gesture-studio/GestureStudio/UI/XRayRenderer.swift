@@ -35,9 +35,10 @@ public final class LatestPixelBuffer: @unchecked Sendable {
     }
 }
 
-/// Turns the part of the camera image under an X-ray window into a dark
-/// radiograph: grayscale, inverted, pushed toward black, cold blue-white tint,
-/// film grain and a vignette. The glowing bones are drawn on top by the overlay.
+/// Turns the part of the camera image under an X-ray window into a sci-fi
+/// scanner view: the picture dimmed to a faint cyan hologram, every outline
+/// (skin, hands, face, objects) lit up as glowing cyan edges with bloom, and
+/// fine scan lines. Grid, sweep line and flicker are drawn by the overlay.
 @MainActor
 public final class XRayRenderer {
     private let context: CIContext
@@ -81,61 +82,93 @@ public final class XRayRenderer {
                 .translatedBy(x: -cropRect.width, y: 0))
         }
         let bounds = CGRect(origin: .zero, size: cropRect.size)
+        let output = Self.scanner(image, bounds: bounds)
+        return context.createCGImage(output, from: bounds)
+    }
 
+    /// Render the scanner look for any image (used by the app and by tests).
+    public func render(image: CIImage) -> CGImage? {
+        let bounds = image.extent
+        return context.createCGImage(Self.scanner(image, bounds: bounds), from: bounds)
+    }
+
+    /// The scanner filter chain. `image` must already sit at the origin of `bounds`.
+    nonisolated public static func scanner(_ image: CIImage, bounds: CGRect) -> CIImage {
+        // Soften camera noise first so only real outlines light up.
+        let sigma = max(1.5, Double(bounds.width) / 450)
         let gray = CIFilter.colorControls()
-        gray.inputImage = image
+        gray.inputImage = image.clampedToExtent().applyingGaussianBlur(sigma: sigma).cropped(to: bounds)
         gray.saturation = 0
-        gray.contrast = 1.1
-        guard let grayImage = gray.outputImage else { return nil }
+        gray.contrast = 1.05
+        guard let grayImage = gray.outputImage else { return image }
 
-        // Radiograph: light areas (walls, skin) go dark, dark areas glow faintly.
-        let invert = CIFilter.colorInvert()
-        invert.inputImage = grayImage
-        guard let inverted = invert.outputImage else { return nil }
-
-        // Push most of the picture toward black so the bones drawn on top stand out.
+        // Outline strength (gradient magnitude).
+        let edges = CIFilter.edges()
+        edges.inputImage = grayImage
+        edges.intensity = 3.2
+        guard let rawEdges = edges.outputImage else { return image }
+        // Drop faint texture, keep real outlines crisp.
         let curve = CIFilter.toneCurve()
-        curve.inputImage = inverted
-        curve.point0 = CGPoint(x: 0.0, y: 0.0)
-        curve.point1 = CGPoint(x: 0.35, y: 0.02)
-        curve.point2 = CGPoint(x: 0.6, y: 0.14)
-        curve.point3 = CGPoint(x: 0.85, y: 0.42)
-        curve.point4 = CGPoint(x: 1.0, y: 0.7)
-        guard let curved = curve.outputImage else { return nil }
+        curve.inputImage = rawEdges
+        curve.point0 = CGPoint(x: 0, y: 0)
+        curve.point1 = CGPoint(x: 0.1, y: 0)
+        curve.point2 = CGPoint(x: 0.28, y: 0.35)
+        curve.point3 = CGPoint(x: 0.5, y: 0.85)
+        curve.point4 = CGPoint(x: 1, y: 1)
+        guard let strong = curve.outputImage else { return image }
+        // Edges → cyan (using brightness of the edge image as the strength).
+        let cyan = CIFilter.colorMatrix()
+        cyan.inputImage = strong
+        cyan.rVector = CIVector(x: 0.08, y: 0.08, z: 0.08, w: 0)
+        cyan.gVector = CIVector(x: 0.3, y: 0.3, z: 0.3, w: 0)
+        cyan.bVector = CIVector(x: 0.32, y: 0.32, z: 0.32, w: 0)
+        cyan.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
+        cyan.biasVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+        guard let glowing = cyan.outputImage?.cropped(to: bounds) else { return image }
+        let bloom = glowing.clampedToExtent().applyingGaussianBlur(sigma: max(4, sigma * 2.5)).cropped(to: bounds)
 
-        // Cold blue-white film tint.
-        let tint = CIFilter.colorMatrix()
-        tint.inputImage = curved
-        tint.rVector = CIVector(x: 0.78, y: 0, z: 0, w: 0)
-        tint.gVector = CIVector(x: 0, y: 0.9, z: 0, w: 0)
-        tint.bVector = CIVector(x: 0, y: 0, z: 1.05, w: 0)
-        tint.biasVector = CIVector(x: 0.0, y: 0.008, z: 0.025, w: 0)
-        guard let tinted = tint.outputImage else { return nil }
+        // Base: the picture as a faint, dark cyan hologram.
+        let dim = CIFilter.colorMatrix()
+        dim.inputImage = grayImage
+        dim.rVector = CIVector(x: 0.09, y: 0, z: 0, w: 0)
+        dim.gVector = CIVector(x: 0, y: 0.3, z: 0, w: 0)
+        dim.bVector = CIVector(x: 0, y: 0, z: 0.38, w: 0)
+        dim.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
+        dim.biasVector = CIVector(x: 0, y: 0.005, z: 0.012, w: 1)
+        guard let base = dim.outputImage else { return image }
 
-        // Fine film grain.
-        var grained = tinted
-        if let noise = CIFilter.randomGenerator().outputImage {
-            let faint = CIFilter.colorMatrix()
-            faint.inputImage = noise.cropped(to: bounds)
-            faint.rVector = CIVector(x: 0.05, y: 0, z: 0, w: 0)
-            faint.gVector = CIVector(x: 0.05, y: 0, z: 0, w: 0)
-            faint.bVector = CIVector(x: 0.06, y: 0, z: 0, w: 0)
-            faint.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
-            faint.biasVector = CIVector(x: -0.02, y: -0.02, z: -0.02, w: 1)
-            let add = CIFilter.additionCompositing()
-            add.inputImage = faint.outputImage
-            add.backgroundImage = tinted
-            grained = add.outputImage ?? tinted
+        var out = add(glowing, onto: base)
+        out = add(bloom.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: 0.75, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: 0.75, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: 0.75, w: 0),
+        ]), onto: out)
+
+        // Fine horizontal scan lines.
+        let stripes = CIFilter.stripesGenerator()
+        stripes.color0 = CIColor(red: 0, green: 0, blue: 0, alpha: 0.14)
+        stripes.color1 = CIColor(red: 0, green: 0, blue: 0, alpha: 0)
+        stripes.width = 1.5
+        stripes.sharpness = 1
+        if let lines = stripes.outputImage?
+            .transformed(by: CGAffineTransform(rotationAngle: .pi / 2))
+            .cropped(to: bounds) {
+            out = lines.composited(over: out)
         }
 
-        // Darker toward the edges, like a lit film on a light box.
+        // Darker toward the edges.
         let vignette = CIFilter.vignette()
-        vignette.inputImage = grained
-        vignette.intensity = 0.9
-        vignette.radius = 1.4
-        let output = (vignette.outputImage ?? grained).cropped(to: bounds)
+        vignette.inputImage = out
+        vignette.intensity = 0.8
+        vignette.radius = 1.5
+        return (vignette.outputImage ?? out).cropped(to: bounds)
+    }
 
-        return context.createCGImage(output, from: bounds)
+    nonisolated private static func add(_ top: CIImage, onto bottom: CIImage) -> CIImage {
+        let add = CIFilter.additionCompositing()
+        add.inputImage = top
+        add.backgroundImage = bottom
+        return add.outputImage ?? bottom
     }
 
     /// Part of the video (normalized, top-left origin) under `windowRect`, clamped to the frame.

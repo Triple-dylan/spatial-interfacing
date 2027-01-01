@@ -13,6 +13,8 @@ struct XRayImagesView: View {
                         .interpolation(.medium)
                         .frame(width: item.rect.w, height: item.rect.h)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
+                        // Slight flicker, like a live scanner feed.
+                        .opacity(0.9 + 0.1 * GestureOverlayView.hash(Int(truncatingIfNeeded: controller.videoFlickerTick) &+ item.id))
                         .position(x: item.rect.center.x, y: item.rect.center.y)
                 }
             }
