@@ -148,9 +148,7 @@ final class FFmpegChildLifecycleTests: XCTestCase {
         source.stopAndWaitForChild()
         let elapsed = Date().timeIntervalSince(started)
         XCTAssertGreaterThanOrEqual(elapsed, 0.35, "should wait grace before SIGKILL")
-        if let pid {
-            XCTAssertNotEqual(0, Darwin.kill(pid, 0))
-        }
+        XCTAssertNotEqual(0, Darwin.kill(pid, 0))
         XCTAssertEqual(FFmpegLifecycle.recordedChildAliveCount(recordURL: recordURL), 0)
     }
 
