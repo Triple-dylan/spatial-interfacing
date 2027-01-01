@@ -22,9 +22,8 @@ public struct StudioSession {
 
     /// Process a frame at most once (by sequence). Returns emitted events.
     public mutating func process(_ frame: HandFrame) -> [GestureEvent] {
-        sequencer.processIfNew(frame) { fresh in
-            processFresh(fresh)
-        }
+        guard let fresh = sequencer.consume(frame) else { return [] }
+        return processFresh(fresh)
     }
 
     /// Bypass sequencer — used when the caller already consumed the frame.

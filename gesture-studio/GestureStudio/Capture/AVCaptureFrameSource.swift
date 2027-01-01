@@ -2,7 +2,8 @@ import AVFoundation
 import Foundation
 
 /// AVFoundation capture with best ≥30 fps format (prefer 1920×1080 @ 60, else 30).
-public final class AVCaptureFrameSource: NSObject, FrameSource {
+/// Capture state is confined to `sessionQueue`; `isRunning` is only written on main.
+public final class AVCaptureFrameSource: NSObject, FrameSource, @unchecked Sendable {
     public weak var delegate: FrameSourceDelegate?
 
     public private(set) var isRunning = false

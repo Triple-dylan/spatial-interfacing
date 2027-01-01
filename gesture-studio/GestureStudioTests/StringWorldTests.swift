@@ -7,7 +7,7 @@ final class StringWorldTests: XCTestCase {
         let start = TestHands.track(id: 1, at: Vec2(200, 400), pinching: true, pinchStarted: true)
         _ = world.update(tracks: [start], nowMs: 0)
         XCTAssertNotNil(world.draft)
-        XCTAssertEqual(world.draft?.a.x, 200, accuracy: 1)
+        assertNear(world.draft!.a.x, 200, tol: 1)
 
         let stretch = TestHands.track(id: 1, at: Vec2(500, 420), pinching: true)
         _ = world.update(tracks: [stretch], nowMs: 16)
