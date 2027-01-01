@@ -15,6 +15,12 @@ public final class HuskyLensHandSource: @unchecked Sendable {
         public var videoWidth: Double
         public var videoHeight: Double
         public var inboxCapacity: Int
+        /// HuskyLens 2 answers requests: send `get_result` here, read answers on `responseTopic`.
+        public var requestTopic: String
+        public var responseTopic: String
+        public var handAlgorithm: Int
+        /// How often to ask for hand results when the camera isn't pushing them itself.
+        public var pollInterval: TimeInterval
 
         public init(
             brokerHost: String = "192.168.88.1",
@@ -24,7 +30,11 @@ public final class HuskyLensHandSource: @unchecked Sendable {
             topic: String = HuskyLensMQTTParser.handTopic,
             videoWidth: Double = HuskyLensMQTTParser.videoWidth,
             videoHeight: Double = HuskyLensMQTTParser.videoHeight,
-            inboxCapacity: Int = 2
+            inboxCapacity: Int = 2,
+            requestTopic: String = "usr/cmd",
+            responseTopic: String = "usr/response",
+            handAlgorithm: Int = 8,
+            pollInterval: TimeInterval = 1.0 / 30.0
         ) {
             self.brokerHost = brokerHost
             self.brokerPort = brokerPort
@@ -34,6 +44,10 @@ public final class HuskyLensHandSource: @unchecked Sendable {
             self.videoWidth = videoWidth
             self.videoHeight = videoHeight
             self.inboxCapacity = inboxCapacity
+            self.requestTopic = requestTopic
+            self.responseTopic = responseTopic
+            self.handAlgorithm = handAlgorithm
+            self.pollInterval = pollInterval
         }
     }
 
@@ -60,6 +74,19 @@ public final class HuskyLensHandSource: @unchecked Sendable {
     private var running = false
 
     private let inbox: BoundedDroppingQueue<String>
+    private let pollQueue = DispatchQueue(label: "com.dylandahl.gesturestudio.husky.poll")
+    private var pollTimer: DispatchSourceTimer?
+    private var awaitingSince: TimeInterval?
+    private var lastPushAt: TimeInterval = 0
+    private var requestCounter: UInt64 = 0
+    private var connected = false
+    private var lastAnswer: HuskyAnswer = .none
+    private var answerTimestamps: [TimeInterval] = []
+
+    /// What the camera last said about hand results.
+    public enum HuskyAnswer: Sendable, Equatable {
+        case none, hands, noHands, refused(String)
+    }
     private let consumerQueue = DispatchQueue(label: "com.dylandahl.gesturestudio.mqtt.consumer")
 
     public init(config: Config = Config()) {
@@ -78,20 +105,127 @@ public final class HuskyLensHandSource: @unchecked Sendable {
         guard !running else { return }
         running = true
         mqtt.onState = { [weak self] state in
-            self?.setStatus(state)
+            guard let self else { return }
+            self.setStatus(state)
+            self.pollQueue.async {
+                self.connected = state == "connack" || state == "connected"
+                self.awaitingSince = nil
+            }
         }
         mqtt.onMessage = { [weak self] topic, data in
-            guard let self, topic == self.config.topic || topic.hasSuffix("/8") else { return }
+            guard let self else { return }
             guard let text = String(data: data, encoding: .utf8) else { return }
+            if topic == self.config.responseTopic {
+                guard self.acceptAnswer(text) else { return }
+            } else if topic == self.config.topic || topic.hasSuffix("/\(self.config.handAlgorithm)") {
+                self.pollQueue.async { self.lastPushAt = CACurrentMediaTime() }
+            } else {
+                return
+            }
             self.inbox.push(text)
             self.scheduleDrain()
         }
         mqtt.subscribe(config.topic)
+        mqtt.subscribe(config.responseTopic)
         mqtt.start()
+        startPolling()
+    }
+
+    // MARK: - Asking the camera for results
+
+    /// The request the HuskyLens 2 expects for one round of hand results.
+    public static func requestPayload(algorithm: Int, id: UInt64) -> Data {
+        let json = "{\"cmd\":\"get_result\",\"peer\":\"gesture-studio\",\"algorithm\":\(algorithm),"
+            + "\"correlation_id\":\"gesture-studio-\(id)\"}"
+        return Data(json.utf8)
+    }
+
+    private func startPolling() {
+        let timer = DispatchSource.makeTimerSource(queue: pollQueue)
+        timer.schedule(deadline: .now() + 0.2, repeating: config.pollInterval, leeway: .milliseconds(2))
+        timer.setEventHandler { @Sendable [weak self] in
+            self?.pollTick()
+        }
+        pollTimer = timer
+        timer.resume()
+    }
+
+    private func pollTick() {
+        guard running, connected else { return }
+        let now = CACurrentMediaTime()
+        // The camera is already pushing results: no need to ask.
+        if now - lastPushAt < 1.0 { return }
+        // One request in flight; give up on a lost answer after a quarter second.
+        if let since = awaitingSince, now - since < 0.25 { return }
+        requestCounter &+= 1
+        awaitingSince = now
+        mqtt.publish(config.requestTopic, payload: Self.requestPayload(algorithm: config.handAlgorithm, id: requestCounter))
+    }
+
+    /// Keep only answers to our own requests; note refusals so the screen can say why.
+    private func acceptAnswer(_ text: String) -> Bool {
+        let answer = Self.classifyAnswer(text)
+        pollQueue.async {
+            self.awaitingSince = nil
+            guard let answer else { return }
+            self.lastAnswer = answer
+            let now = CACurrentMediaTime()
+            self.answerTimestamps.append(now)
+            self.answerTimestamps.removeAll { now - $0 > 1.0 }
+        }
+        if case .refused = answer { return false }
+        return answer != nil
+    }
+
+    /// nil = not an answer to us. Otherwise whether it carried hands, no hands, or a refusal.
+    public static func classifyAnswer(_ text: String) -> HuskyAnswer? {
+        guard let data = text.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let id = obj["correlation_id"] as? String, !id.hasPrefix("gesture-studio") { return nil }
+        if let ret = obj["ret"] as? String, ret.lowercased() != "success" {
+            let message = (obj["msg"] as? String) ?? (obj["message"] as? String) ?? ret
+            return .refused(message)
+        }
+        let results = obj["results"] as? [Any] ?? []
+        return results.isEmpty ? .noHands : .hands
+    }
+
+    /// One line for the screen about the camera's own hand tracking.
+    public func handStatusLine(now: TimeInterval = CACurrentMediaTime()) -> String {
+        let (isConnected, answer, rate, pushing) = pollQueue.sync {
+            (connected, lastAnswer, answerTimestamps.filter { now - $0 <= 1.0 }.count, now - lastPushAt < 1.0)
+        }
+        let kps = keypointMessagesPerSecond(now: now)
+        if !isConnected {
+            let s = currentStatus()
+            if s.contains("failed") || s.contains("refused") || s.contains("unreachable") {
+                return "HuskyLens hand results: can't reach the camera's message service"
+            }
+            return "HuskyLens hand results: connecting"
+        }
+        if pushing { return "HuskyLens hand results: \(Int(kps))/s" }
+        switch answer {
+        case .refused(let why):
+            return "HuskyLens hand results: camera said \"\(why)\". Open Hand Recognition on the camera."
+        case .none:
+            return "HuskyLens hand results: waiting for the camera"
+        case .noHands:
+            return "HuskyLens hand results: connected, no hand in view (\(rate)/s)"
+        case .hands:
+            return "HuskyLens hand results: \(rate)/s"
+        }
     }
 
     public func stop() {
         running = false
+        pollTimer?.cancel()
+        pollTimer = nil
+        pollQueue.async {
+            self.connected = false
+            self.awaitingSince = nil
+            self.lastAnswer = .none
+            self.answerTimestamps.removeAll()
+        }
         mqtt.stop()
         inbox.removeAll()
         lock.lock()

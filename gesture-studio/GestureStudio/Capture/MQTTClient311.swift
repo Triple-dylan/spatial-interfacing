@@ -80,6 +80,17 @@ public final class MQTTClient311: @unchecked Sendable {
         }
     }
 
+    /// Send a QoS 0 message. Dropped if not connected yet.
+    public func publish(_ topic: String, payload: Data) {
+        queue.async {
+            guard self.running, self.connection != nil, self.health.sawConnack else { return }
+            var body = Data()
+            body.appendMQTTString(topic)
+            body.append(payload)
+            self.sendPacket(type: 0x30, flags: 0, payload: body)
+        }
+    }
+
     public func start() {
         queue.async {
             self.running = true

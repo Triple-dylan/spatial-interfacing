@@ -32,6 +32,10 @@ public final class StudioController: ObservableObject {
     @Published public var xrayImages: [Int: CGImage] = [:]
     /// Changes with every new scanner picture; seeds the flicker.
     public var videoFlickerTick: UInt64 { lastXRayFrame }
+    /// Which tracker the hands currently come from, in plain words.
+    @Published public var trackingSource: String = ""
+    /// The camera's own hand-result service, in plain words.
+    @Published public var huskyHandStatus: String = ""
     @Published public var tool: BoardTool = .strings
     /// How the HuskyLens picture is turned; remembered between launches.
     @Published public private(set) var rotation: VideoRotation =
@@ -52,6 +56,12 @@ public final class StudioController: ObservableObject {
     public let pluckEngine = PluckEngine()
     /// Newest camera frame from whichever source is running, for the X-ray view.
     public let latestFrame = LatestPixelBuffer()
+    private var visionSeq: UInt64 = 0
+    private var huskySeq: UInt64 = 0
+    private var visionHandsAt: TimeInterval = 0
+    private var huskyHandsAt: TimeInterval = 0
+    private var lastStatusRefresh: TimeInterval = 0
+    private var usingHuskyHands = false
     private let xrayRenderer = XRayRenderer()
     private var lastXRayFrame: UInt64 = 0
     private var lastXRayRects: [Int: CGRectLike] = [:]
@@ -222,6 +232,8 @@ public final class StudioController: ObservableObject {
             cameraName = "HuskyLens 2"
             connectionStatus = "starting huskylens video"
             videoSource.setInput(.rtsp(FFmpegRTSPVideoSource.defaultURL))
+            // The camera's own hand results run alongside Mac tracking on its video.
+            huskyHands.start()
             do {
                 try videoSource.start()
                 videoSource.setMirrored(mirrored)
@@ -471,6 +483,7 @@ public final class StudioController: ObservableObject {
             }
         }
 
+        noteHandFreshness(now: now)
         let mailbox = activeMailbox()
         if let frame = mailbox.consumeForGestures() {
             handFrameTimes.append(now)
@@ -536,9 +549,49 @@ public final class StudioController: ObservableObject {
         switch inputMode {
         case .huskyLens, .replay, .devFile:
             return huskyHands.mailbox
-        case .faceTimeVision, .huskyLensVision:
+        case .faceTimeVision:
             return pipeline.mailbox
+        case .huskyLensVision:
+            return usingHuskyHands ? huskyHands.mailbox : pipeline.mailbox
         }
+    }
+
+    /// Track when each tracker last saw a hand, pick which one drives gestures,
+    /// and refresh the on-screen status a few times a second.
+    private func noteHandFreshness(now: TimeInterval) {
+        if let f = pipeline.mailbox.peek(), f.sequence != visionSeq {
+            visionSeq = f.sequence
+            if !f.tracks.isEmpty { visionHandsAt = now }
+        }
+        if let f = huskyHands.mailbox.peek(), f.sequence != huskySeq {
+            huskySeq = f.sequence
+            if !f.tracks.isEmpty { huskyHandsAt = now }
+        }
+        if inputMode == .huskyLensVision {
+            usingHuskyHands = HandSourceChoice.useHusky(
+                now: now, visionHandsAt: visionHandsAt, huskyHandsAt: huskyHandsAt, currentlyHusky: usingHuskyHands
+            )
+        }
+        guard now - lastStatusRefresh > 0.25 else { return }
+        lastStatusRefresh = now
+        let source: String
+        switch inputMode {
+        case .faceTimeVision:
+            source = now - visionHandsAt < 0.5 ? "Hands: Mac tracking" : "Hands: none in view"
+        case .huskyLens:
+            source = now - huskyHandsAt < 0.5 ? "Hands: HuskyLens tracking" : "Hands: none in view"
+        case .huskyLensVision:
+            if now - visionHandsAt < 0.5 || now - huskyHandsAt < 0.5 {
+                source = usingHuskyHands ? "Hands: HuskyLens tracking" : "Hands: Mac tracking on HuskyLens video"
+            } else {
+                source = "Hands: none in view"
+            }
+        case .replay, .devFile:
+            source = ""
+        }
+        if source != trackingSource { trackingSource = source }
+        let husky = (inputMode == .huskyLens || inputMode == .huskyLensVision) ? huskyHands.handStatusLine(now: now) : ""
+        if husky != huskyHandStatus { huskyHandStatus = husky }
     }
 
     public func selectTool(_ tool: BoardTool) {
