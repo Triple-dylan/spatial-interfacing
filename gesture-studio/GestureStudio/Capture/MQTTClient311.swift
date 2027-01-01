@@ -1,7 +1,7 @@
 import Foundation
 import Network
 
-/// Minimal MQTT 3.1.1 subscriber (CONNECT / SUBSCRIBE / PUBLISH / PING) with auto-reconnect.
+/// Minimal MQTT 3.1.1 subscriber (CONNECT / SUBSCRIBE / PUBLISH / PING) with capped reconnect.
 /// Prefer CocoaMQTT when SPM is available; this keeps CI/offline builds free of network deps.
 public final class MQTTClient311: @unchecked Sendable {
     public struct Config: Sendable {
@@ -11,7 +11,7 @@ public final class MQTTClient311: @unchecked Sendable {
         public var password: String?
         public var clientID: String
         public var keepAlive: UInt16
-        public var reconnectDelay: TimeInterval
+        public var maxReconnectFailures: Int
 
         public init(
             host: String = "192.168.88.1",
@@ -20,7 +20,7 @@ public final class MQTTClient311: @unchecked Sendable {
             password: String? = "dfrobot",
             clientID: String = "gesture-studio-\(UUID().uuidString.prefix(8))",
             keepAlive: UInt16 = 30,
-            reconnectDelay: TimeInterval = 1.5
+            maxReconnectFailures: Int = 5
         ) {
             self.host = host
             self.port = port
@@ -28,7 +28,7 @@ public final class MQTTClient311: @unchecked Sendable {
             self.password = password
             self.clientID = clientID
             self.keepAlive = keepAlive
-            self.reconnectDelay = reconnectDelay
+            self.maxReconnectFailures = maxReconnectFailures
         }
     }
 
@@ -43,9 +43,12 @@ public final class MQTTClient311: @unchecked Sendable {
     private var running = false
     private var pingTimer: DispatchSourceTimer?
     private var packetID: UInt16 = 1
+    private var reconnect = ReconnectPolicy(maxFailures: 5)
+    private var reconnectWorkItem: DispatchWorkItem?
 
     public init(config: Config = Config()) {
         self.config = config
+        self.reconnect = ReconnectPolicy(maxFailures: config.maxReconnectFailures)
     }
 
     public func subscribe(_ topic: String) {
@@ -62,6 +65,7 @@ public final class MQTTClient311: @unchecked Sendable {
     public func start() {
         queue.async {
             self.running = true
+            self.reconnect.reset()
             self.connect()
         }
     }
@@ -69,6 +73,8 @@ public final class MQTTClient311: @unchecked Sendable {
     public func stop() {
         queue.async {
             self.running = false
+            self.reconnectWorkItem?.cancel()
+            self.reconnectWorkItem = nil
             self.pingTimer?.cancel()
             self.pingTimer = nil
             self.connection?.cancel()
@@ -89,6 +95,7 @@ public final class MQTTClient311: @unchecked Sendable {
             self.queue.async {
                 switch state {
                 case .ready:
+                    self.reconnect.reset()
                     self.onState?("connected")
                     self.sendConnect()
                     self.receiveLoop()
@@ -112,9 +119,21 @@ public final class MQTTClient311: @unchecked Sendable {
         pingTimer = nil
         connection?.cancel()
         connection = nil
+        reconnectWorkItem?.cancel()
         guard running else { return }
-        queue.asyncAfter(deadline: .now() + config.reconnectDelay) { [weak self] in
-            self?.connect()
+
+        if let delay = reconnect.nextDelaySeconds() {
+            onState?(
+                "mqtt reconnect in \(Int(delay))s (\(reconnect.failureCount)/\(reconnect.maxFailures))"
+            )
+            let work = DispatchWorkItem { [weak self] in
+                self?.connect()
+            }
+            reconnectWorkItem = work
+            queue.asyncAfter(deadline: .now() + delay, execute: work)
+        } else {
+            running = false
+            onState?("mqtt failed after \(reconnect.maxFailures) attempts")
         }
     }
 

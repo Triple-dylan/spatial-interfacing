@@ -9,7 +9,7 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             switch controller.inputMode {
-            case .huskyLens, .replay:
+            case .huskyLens, .replay, .devFile:
                 studioBody
             case .faceTimeVision:
                 switch controller.cameraAccess {
@@ -66,10 +66,17 @@ struct ContentView: View {
                         hintPill
                             .padding(.top, 24)
                     }
-                    if controller.inputMode == .huskyLens,
-                       !controller.connectionStatus.isEmpty,
-                       controller.connectionStatus != "connack",
-                       controller.connectionStatus != "connected" {
+                    if let fatal = controller.fatalInputError {
+                        Text(fatal)
+                            .font(.system(size: 13, design: .monospaced))
+                            .foregroundStyle(.red.opacity(0.95))
+                            .padding(.horizontal, 16)
+                            .padding(.top, 12)
+                            .multilineTextAlignment(.center)
+                    } else if (controller.inputMode == .huskyLens || controller.inputMode == .devFile),
+                              !controller.connectionStatus.isEmpty,
+                              controller.connectionStatus != "connack",
+                              controller.connectionStatus != "connected" {
                         Text(controller.connectionStatus)
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundStyle(.yellow.opacity(0.9))

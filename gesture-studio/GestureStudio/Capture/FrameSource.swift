@@ -36,6 +36,7 @@ public enum InputSourceMode: String, CaseIterable, Identifiable, Sendable {
     case huskyLens = "HuskyLens 2"
     case faceTimeVision = "FaceTime + Vision (fallback)"
     case replay = "JSONL Replay"
+    case devFile = "Dev File (mp4/h264)"
 
     public var id: String { rawValue }
 }

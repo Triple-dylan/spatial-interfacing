@@ -1,4 +1,5 @@
 import Foundation
+import QuartzCore
 
 public final class StudioLogger: @unchecked Sendable {
     public static let shared = StudioLogger()
@@ -63,15 +64,29 @@ public final class StudioLogger: @unchecked Sendable {
         visionP50: Double,
         visionP95: Double,
         overlayFPS: Double,
-        pluckLatencyMs: Double?
+        pluckLatencyMs: Double?,
+        appCPUPercent: Double,
+        threadCount: Int,
+        ffmpegChildCount: Int
     ) {
         let now = CACurrentMediaTime()
         guard now - lastPerfWrite >= 2.0 else { return }
         lastPerfWrite = now
         let pluck = pluckLatencyMs.map { String(format: "%.1f", $0) } ?? "n/a"
         let line = String(
-            format: "%@ kp_msgs_s=%.1f video_fps=%.1f frame_ms p50=%.2f p95=%.2f vision_ms p50=%.2f p95=%.2f overlay_fps=%.1f pluck_ms=%@\n",
-            isoNow(), keypointMsgsPerSec, cameraFPS, frameTimingP50, frameTimingP95, visionP50, visionP95, overlayFPS, pluck
+            format: "%@ kp_msgs_s=%.1f video_fps=%.1f frame_ms p50=%.2f p95=%.2f vision_ms p50=%.2f p95=%.2f overlay_fps=%.1f pluck_ms=%@ app_cpu=%.1f threads=%d ffmpeg_children=%d\n",
+            isoNow(),
+            keypointMsgsPerSec,
+            cameraFPS,
+            frameTimingP50,
+            frameTimingP95,
+            visionP50,
+            visionP95,
+            overlayFPS,
+            pluck,
+            appCPUPercent,
+            threadCount,
+            ffmpegChildCount
         )
         queue.async {
             if let data = line.data(using: .utf8) {
@@ -92,5 +107,3 @@ public final class StudioLogger: @unchecked Sendable {
         ISO8601DateFormatter().string(from: Date())
     }
 }
-
-import QuartzCore

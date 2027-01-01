@@ -2,6 +2,9 @@ import Foundation
 import QuartzCore
 
 /// Feeds Studio from HuskyLens MQTT keypoints (no on-Mac hand detector).
+///
+/// MQTT publishes land in a depth-2 dropping inbox and are drained by one serial
+/// consumer — no per-message `Task` / actor hop.
 public final class HuskyLensHandSource: @unchecked Sendable {
     public struct Config: Sendable {
         public var brokerHost: String
@@ -11,6 +14,7 @@ public final class HuskyLensHandSource: @unchecked Sendable {
         public var topic: String
         public var videoWidth: Double
         public var videoHeight: Double
+        public var inboxCapacity: Int
 
         public init(
             brokerHost: String = "192.168.88.1",
@@ -19,7 +23,8 @@ public final class HuskyLensHandSource: @unchecked Sendable {
             password: String = "dfrobot",
             topic: String = HuskyLensMQTTParser.handTopic,
             videoWidth: Double = HuskyLensMQTTParser.videoWidth,
-            videoHeight: Double = HuskyLensMQTTParser.videoHeight
+            videoHeight: Double = HuskyLensMQTTParser.videoHeight,
+            inboxCapacity: Int = 2
         ) {
             self.brokerHost = brokerHost
             self.brokerPort = brokerPort
@@ -28,14 +33,18 @@ public final class HuskyLensHandSource: @unchecked Sendable {
             self.topic = topic
             self.videoWidth = videoWidth
             self.videoHeight = videoHeight
+            self.inboxCapacity = inboxCapacity
         }
     }
 
     public let mailbox = HandFrameMailbox()
     public var viewSize = Vec2(1280, 800)
     public var mirrored = true
-    public var onKeypointMessage: (() -> Void)?
-    public var onState: ((String) -> Void)?
+
+    /// Polled by the display loop — no MainActor hop per message.
+    public private(set) var connectionStatus: String = "idle"
+    private let statusLock = NSLock()
+    private var keypointTimestamps: [TimeInterval] = []
 
     private let config: Config
     private let parser = HuskyLensMQTTParser()
@@ -48,13 +57,18 @@ public final class HuskyLensHandSource: @unchecked Sendable {
     private let extrapolator = JointExtrapolation(maxLeadMs: 50)
     private var running = false
 
+    private let inbox: BoundedDroppingQueue<String>
+    private let consumerQueue = DispatchQueue(label: "com.dylandahl.gesturestudio.mqtt.consumer")
+
     public init(config: Config = Config()) {
         self.config = config
+        self.inbox = BoundedDroppingQueue(capacity: config.inboxCapacity)
         self.mqtt = MQTTClient311(config: .init(
             host: config.brokerHost,
             port: config.brokerPort,
             username: config.username,
-            password: config.password
+            password: config.password,
+            maxReconnectFailures: 5
         ))
     }
 
@@ -62,12 +76,13 @@ public final class HuskyLensHandSource: @unchecked Sendable {
         guard !running else { return }
         running = true
         mqtt.onState = { [weak self] state in
-            self?.onState?(state)
+            self?.setStatus(state)
         }
         mqtt.onMessage = { [weak self] topic, data in
             guard let self, topic == self.config.topic || topic.hasSuffix("/8") else { return }
             guard let text = String(data: data, encoding: .utf8) else { return }
-            self.ingestMQTTJSON(text, now: CACurrentMediaTime())
+            self.inbox.push(text)
+            self.scheduleDrain()
         }
         mqtt.subscribe(config.topic)
         mqtt.start()
@@ -76,6 +91,7 @@ public final class HuskyLensHandSource: @unchecked Sendable {
     public func stop() {
         running = false
         mqtt.stop()
+        inbox.removeAll()
         lock.lock()
         tracker.reset()
         mailbox.reset()
@@ -84,10 +100,26 @@ public final class HuskyLensHandSource: @unchecked Sendable {
         prevTips.removeAll()
         parser.reset()
         lock.unlock()
+        statusLock.lock()
+        keypointTimestamps.removeAll()
+        connectionStatus = "stopped"
+        statusLock.unlock()
     }
 
     public func setMirrored(_ mirrored: Bool) {
         self.mirrored = mirrored
+    }
+
+    public func keypointMessagesPerSecond(now: TimeInterval = CACurrentMediaTime()) -> Double {
+        statusLock.lock()
+        defer { statusLock.unlock() }
+        keypointTimestamps = keypointTimestamps.filter { now - $0 < 1.0 }
+        return Double(keypointTimestamps.count)
+    }
+
+    public func currentStatus() -> String {
+        statusLock.lock(); defer { statusLock.unlock() }
+        return connectionStatus
     }
 
     /// Replay / test entry: ingest one MQTT JSON payload, or a JSONL wrapper
@@ -96,7 +128,7 @@ public final class HuskyLensHandSource: @unchecked Sendable {
     public func ingestMQTTJSON(_ text: String, now: TimeInterval = CACurrentMediaTime()) -> HandFrame? {
         let payload = Self.unwrapReplayPayload(text)
         guard let message = parser.parse(payload: payload) else { return nil }
-        onKeypointMessage?()
+        recordKeypoint(now: now)
         return publish(message: message, now: now)
     }
 
@@ -117,6 +149,32 @@ public final class HuskyLensHandSource: @unchecked Sendable {
             return s
         }
         return text
+    }
+
+    private func scheduleDrain() {
+        consumerQueue.async { [weak self] in
+            guard let self else { return }
+            while let text = self.inbox.pop() {
+                autoreleasepool {
+                    _ = self.ingestMQTTJSON(text, now: CACurrentMediaTime())
+                }
+            }
+        }
+    }
+
+    private func setStatus(_ state: String) {
+        statusLock.lock()
+        connectionStatus = state
+        statusLock.unlock()
+    }
+
+    private func recordKeypoint(now: TimeInterval) {
+        statusLock.lock()
+        keypointTimestamps.append(now)
+        if keypointTimestamps.count > 120 {
+            keypointTimestamps.removeFirst(keypointTimestamps.count - 120)
+        }
+        statusLock.unlock()
     }
 
     private func publish(message: HuskyLensHandMessage, now: TimeInterval) -> HandFrame {
