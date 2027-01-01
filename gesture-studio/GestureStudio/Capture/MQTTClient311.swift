@@ -83,7 +83,9 @@ public final class MQTTClient311: @unchecked Sendable {
     public func start() {
         queue.async {
             self.running = true
-            // Do not reset failure budget here — only CONNACK + healthy time resets it.
+            // Explicit start/restart resets the retry budget; CONNACK + healthy also resets mid-session.
+            self.reconnect.reset()
+            self.reconnectFailureCount = 0
             self.connect()
         }
     }

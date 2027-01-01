@@ -16,9 +16,11 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
     public static var frameByteCount: Int { frameWidth * frameHeight * bytesPerPixel }
     public static let stallTimeout: TimeInterval = 3.0
     public static let killGraceSeconds: TimeInterval = 2.0
+
     /// Per-instance timeouts so tests can shorten them without global mutable state.
     public var stallTimeout: TimeInterval
     public var killGraceSeconds: TimeInterval
+    public let maxReconnectFailures: Int
 
     public weak var delegate: FrameSourceDelegate?
     public weak var sampleDelegate: SampleBufferFrameDelegate?
@@ -38,9 +40,14 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
     public let frameSlot = LatestOnlySlot<CMSampleBuffer>()
     public private(set) var lastError: String?
     public private(set) var activeChildPID: Int32?
+    public private(set) var reconnectFailureCount: Int = 0
+    /// Bytes accepted into the stderr ring during the current generation (capped by ring size).
+    public private(set) var stderrAcceptedBytes: Int = 0
 
     private let lifecycle = DispatchQueue(label: "com.dylandahl.gesturestudio.ffmpeg.lifecycle")
     private var generation: UInt64 = 0
+    /// Generation for which we already accepted a stall/exit — prevents double restart.
+    private var failureHandledGeneration: UInt64 = 0
     private var process: Process?
     private var stdinPipe: Pipe?
     private var stdoutPipe: Pipe?
@@ -49,26 +56,30 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
     private var mirrored = true
     private var leftover = Data()
     private var pixelBufferPool: CVPixelBufferPool?
-    private var reconnect = ReconnectPolicy(maxFailures: 5)
+    private var reconnect: ReconnectPolicy
     private var intentionalStop = false
     private var restartWorkItem: DispatchWorkItem?
     private var stallWorkItem: DispatchWorkItem?
     private var lastFrameAt: TimeInterval = 0
     private let stderrRing = BoundedByteRing(capacity: 16 * 1024)
-    private var stderrDrainStarted = false
+    private var readerGroup = DispatchGroup()
+    private var activeReaders = 0
 
     public init(
         url: URL = FFmpegRTSPVideoSource.defaultURL,
         ffmpegPath: String = "/opt/homebrew/bin/ffmpeg",
         childRecordURL: URL = FFmpegLifecycle.defaultChildRecordURL,
         stallTimeout: TimeInterval = FFmpegRTSPVideoSource.stallTimeout,
-        killGraceSeconds: TimeInterval = FFmpegRTSPVideoSource.killGraceSeconds
+        killGraceSeconds: TimeInterval = FFmpegRTSPVideoSource.killGraceSeconds,
+        maxReconnectFailures: Int = 5
     ) {
         self.input = .rtsp(url)
         self.ffmpegPath = ffmpegPath
         self.childRecordURL = childRecordURL
         self.stallTimeout = stallTimeout
         self.killGraceSeconds = killGraceSeconds
+        self.maxReconnectFailures = maxReconnectFailures
+        self.reconnect = ReconnectPolicy(maxFailures: maxReconnectFailures)
     }
 
     public func setInput(_ kind: FFmpegLifecycle.InputKind) {
@@ -76,6 +87,7 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
         lifecycle.sync {
             input = kind
             reconnect.reset()
+            reconnectFailureCount = 0
             lastError = nil
         }
     }
@@ -86,6 +98,7 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
             intentionalStop = false
             lastError = nil
             reconnect.reset()
+            reconnectFailureCount = 0
             do {
                 try spawnChildLocked()
             } catch {
@@ -107,6 +120,7 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
             leftover.removeAll(keepingCapacity: false)
             frameSlot.clear()
             stderrRing.clear()
+            stderrAcceptedBytes = 0
             activeChildPID = nil
             FFmpegLifecycle.clearChildRecord(at: childRecordURL)
         }
@@ -125,12 +139,17 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
         frameSlot.take()
     }
 
+    public func stderrSnapshot() -> String {
+        lifecycle.sync { stderrRing.snapshotString() }
+    }
+
     // MARK: - Spawn / teardown (lifecycle queue only)
 
     private func spawnChildLocked() throws {
         guard !isRunning else { return }
         leftover.removeAll(keepingCapacity: false)
         stderrRing.clear()
+        stderrAcceptedBytes = 0
         lastFrameAt = 0
 
         let path = resolvedFFmpegPath()
@@ -152,6 +171,10 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
 
         generation &+= 1
         let gen = generation
+        // New generation may fail independently of the previous one.
+        if failureHandledGeneration == gen {
+            failureHandledGeneration = 0
+        }
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: path)
@@ -194,26 +217,34 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
             to: childRecordURL
         )
 
-        startStderrDrainLocked(generation: gen)
+        startReadersLocked(generation: gen)
         scheduleStallWatchLocked(generation: gen)
-
-        let readHandle = stdout.fileHandleForReading
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.readLoop(generation: gen, handle: readHandle)
-        }
     }
 
-    private func startStderrDrainLocked(generation gen: UInt64) {
-        guard let stderrPipe else { return }
-        let handle = stderrPipe.fileHandleForReading
+    private func startReadersLocked(generation gen: UInt64) {
+        guard let stdoutPipe, let stderrPipe else { return }
+        let stdoutHandle = stdoutPipe.fileHandleForReading
+        let stderrHandle = stderrPipe.fileHandleForReading
+        readerGroup = DispatchGroup()
+        activeReaders = 2
+        readerGroup.enter()
+        readerGroup.enter()
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            defer { self?.readerGroup.leave() }
+            self?.readLoop(generation: gen, handle: stdoutHandle)
+        }
+
         DispatchQueue.global(qos: .utility).async { [weak self] in
+            defer { self?.readerGroup.leave() }
             while true {
-                let chunk = handle.readData(ofLength: 4096)
+                let chunk = stderrHandle.readData(ofLength: 4096)
                 if chunk.isEmpty { break }
                 guard let self else { break }
                 self.lifecycle.async {
                     guard self.generation == gen else { return }
                     self.stderrRing.append(chunk)
+                    self.stderrAcceptedBytes += chunk.count
                 }
             }
         }
@@ -236,62 +267,87 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
         let now = CACurrentMediaTime()
         if lastFrameAt > 0, now - lastFrameAt >= stallTimeout {
             lastError = "video stall: no frame for \(Int(stallTimeout))s"
+            // Accept exactly one failure/exit for this generation before tearing down.
+            guard acceptFailureOrExitLocked(generation: gen) else { return }
             tearDownChildLocked(wait: true)
-            handleFailureLocked(message: lastError ?? "video stall")
+            handleFailureLocked(generation: gen, message: lastError ?? "video stall")
             return
         }
         scheduleStallWatchLocked(generation: gen)
     }
 
+    /// First stall or child-exit for `gen` wins; later callers are no-ops.
+    @discardableResult
+    private func acceptFailureOrExitLocked(generation gen: UInt64) -> Bool {
+        guard gen == generation else { return false }
+        guard failureHandledGeneration != gen else { return false }
+        failureHandledGeneration = gen
+        return true
+    }
+
     private func tearDownChildLocked(wait: Bool) {
-        // Close ALL pipes first — ffmpeg 7.1 ignores SIGTERM while stdout is full
-        // and only exits once every pipe end is closed.
+        // Mark inactive first so the stdout read loop exits without needing EOF.
+        isRunning = false
+        stallWorkItem?.cancel()
+        stallWorkItem = nil
+
+        // Close our pipe WRITE ends (and stdin) so the child can notice peer close.
+        // Do NOT close the read ends yet — stderr/stdout reader threads still use them.
         if let stdinPipe {
             try? stdinPipe.fileHandleForWriting.close()
             try? stdinPipe.fileHandleForReading.close()
         }
         if let stdoutPipe {
             try? stdoutPipe.fileHandleForWriting.close()
-            // Keep reading end briefly for drain; close after signal path.
-            _ = stdoutPipe
         }
         if let stderrPipe {
             try? stderrPipe.fileHandleForWriting.close()
         }
-
         stdinPipe = nil
 
-        guard let process else {
-            reader = nil
-            stdoutPipe = nil
-            stderrPipe = nil
-            return
-        }
-
-        if process.isRunning {
-            process.terminate() // SIGTERM
-            if wait {
-                let deadline = Date().addingTimeInterval(killGraceSeconds)
-                while process.isRunning, Date() < deadline {
-                    Thread.sleep(forTimeInterval: 0.05)
-                }
-                if process.isRunning {
-                    Darwin.kill(process.processIdentifier, SIGKILL)
-                    process.waitUntilExit()
-                } else {
-                    process.waitUntilExit()
+        if let process {
+            if process.isRunning {
+                process.terminate() // SIGTERM
+                if wait {
+                    let deadline = Date().addingTimeInterval(killGraceSeconds)
+                    while process.isRunning, Date() < deadline {
+                        Thread.sleep(forTimeInterval: 0.05)
+                    }
+                    if process.isRunning {
+                        Darwin.kill(process.processIdentifier, SIGKILL)
+                        process.waitUntilExit()
+                    } else {
+                        process.waitUntilExit()
+                    }
                 }
             }
+            self.process = nil
+            activeChildPID = nil
         }
 
+        // Child exit closes its write ends → stderr drain gets EOF and leaves.
+        // Wait for readers before closing the read-end FDs they still hold.
+        if activeReaders > 0 {
+            let group = readerGroup
+            let sem = DispatchSemaphore(value: 0)
+            DispatchQueue.global(qos: .utility).async {
+                _ = group.wait(timeout: .now() + 1.0)
+                sem.signal()
+            }
+            sem.wait()
+            activeReaders = 0
+        }
+
+        closeReadEndsLocked()
+    }
+
+    private func closeReadEndsLocked() {
         try? stdoutPipe?.fileHandleForReading.close()
         try? stderrPipe?.fileHandleForReading.close()
         reader = nil
         stdoutPipe = nil
         stderrPipe = nil
-        self.process = nil
-        activeChildPID = nil
-        isRunning = false
+        activeReaders = 0
     }
 
     private func handleChildExitLocked(generation gen: UInt64, pid: Int32, status: Int32) {
@@ -301,11 +357,31 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
         let err = stderrRing.snapshotString()
         process = nil
         activeChildPID = nil
-        reader = nil
-        stdinPipe = nil
-        stdoutPipe = nil
-        stderrPipe = nil
-        isRunning = false
+        // Do not close read ends here if readers may still be draining — tearDown owns that
+        // for intentional stops. For unexpected exits, close write ends and wait briefly.
+        if isRunning {
+            isRunning = false
+            if let stdoutPipe {
+                try? stdoutPipe.fileHandleForWriting.close()
+            }
+            if let stderrPipe {
+                try? stderrPipe.fileHandleForWriting.close()
+            }
+            if activeReaders > 0 {
+                let group = readerGroup
+                let sem = DispatchSemaphore(value: 0)
+                DispatchQueue.global(qos: .utility).async {
+                    _ = group.wait(timeout: .now() + 0.5)
+                    sem.signal()
+                }
+                sem.wait()
+                activeReaders = 0
+            }
+            closeReadEndsLocked()
+        } else if activeReaders == 0 {
+            // tearDown already finished waiting on readers
+            closeReadEndsLocked()
+        }
         stallWorkItem?.cancel()
         stallWorkItem = nil
 
@@ -320,15 +396,19 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
             return
         }
 
+        // Stall handler may already have accepted this generation — do not double-count.
+        guard acceptFailureOrExitLocked(generation: gen) else { return }
+
         let message = err.isEmpty
             ? "ffmpeg exited \(status)"
             : "ffmpeg exited \(status): \(err.trimmingCharacters(in: .whitespacesAndNewlines))"
-        handleFailureLocked(message: message)
+        handleFailureLocked(generation: gen, message: message)
     }
 
-    private func handleFailureLocked(message: String) {
+    private func handleFailureLocked(generation gen: UInt64, message: String) {
         lastError = message
         if let delay = reconnect.nextDelaySeconds() {
+            reconnectFailureCount = reconnect.failureCount
             delegate?.frameSource(
                 self,
                 didFail: FrameSourceError.notImplemented(
@@ -339,6 +419,8 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
                 guard let self else { return }
                 self.lifecycle.async {
                     guard !self.intentionalStop else { return }
+                    // Only the restart scheduled for this failed generation may respawn.
+                    guard self.failureHandledGeneration == gen else { return }
                     // Ensure previous child is fully gone before respawn.
                     self.tearDownChildLocked(wait: true)
                     do {
@@ -352,6 +434,7 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
             restartWorkItem = work
             lifecycle.asyncAfter(deadline: .now() + delay, execute: work)
         } else {
+            reconnectFailureCount = reconnect.failureCount
             delegate?.frameSource(
                 self,
                 didFail: FrameSourceError.notImplemented(
@@ -370,33 +453,38 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
             let snapshot: (active: Bool, stallMs: Int32) = lifecycle.sync {
                 (
                     generation == gen && isRunning && !intentionalStop,
-                    Int32(stallTimeout * 1000)
+                    Int32(max(1, stallTimeout * 1000))
                 )
             }
             guard snapshot.active else { return }
 
+            var shouldExit = false
             autoreleasepool {
                 var chunk = localLeftover
                 while chunk.count < frameSize {
-                    // Poll with timeout so a quiet pipe becomes a stall, not a forever block.
-                    guard let more = Self.readWithTimeout(
+                    switch Self.readWithTimeout(
                         handle: handle,
                         maxLength: frameSize - chunk.count,
                         timeoutMs: snapshot.stallMs
-                    ) else {
+                    ) {
+                    case .timeout:
                         lifecycle.async {
                             guard self.generation == gen, self.isRunning, !self.intentionalStop else { return }
                             self.lastError = "video stall: read timeout"
+                            guard self.acceptFailureOrExitLocked(generation: gen) else { return }
                             self.tearDownChildLocked(wait: true)
-                            self.handleFailureLocked(message: self.lastError ?? "read timeout")
+                            self.handleFailureLocked(generation: gen, message: self.lastError ?? "read timeout")
                         }
+                        shouldExit = true
                         return
-                    }
-                    if more.isEmpty {
+                    case .eof:
+                        // EOF / POLLHUP — leave the loop; child-exit handler owns failure accounting.
                         localLeftover = chunk
+                        shouldExit = true
                         return
+                    case .data(let more):
+                        chunk.append(more)
                     }
-                    chunk.append(more)
                 }
                 let frameData = chunk.prefix(frameSize)
                 localLeftover = Data(chunk.dropFirst(frameSize))
@@ -415,17 +503,36 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
                     delegate?.frameSource(self, didOutput: sb, orientation: .up)
                 }
             }
+            if shouldExit { return }
         }
     }
 
-    /// Non-blocking-ish read: poll the fd, then read. `nil` means timeout/error.
-    public static func readWithTimeout(handle: FileHandle, maxLength: Int, timeoutMs: Int32) -> Data? {
-        var pfd = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+    public enum TimedRead: Equatable {
+        case data(Data)
+        case timeout
+        case eof
+    }
+
+    /// Poll the fd then read. EOF/POLLHUP → `.eof` (exit loop). Quiet pipe → `.timeout`.
+    public static func readWithTimeout(handle: FileHandle, maxLength: Int, timeoutMs: Int32) -> TimedRead {
+        var pfd = pollfd(
+            fd: handle.fileDescriptor,
+            events: Int16(POLLIN) | Int16(POLLHUP),
+            revents: 0
+        )
         let rc = poll(&pfd, 1, timeoutMs)
-        if rc == 0 { return nil }
-        if rc < 0 { return nil }
-        if pfd.revents & Int16(POLLIN) == 0 { return nil }
-        return handle.readData(ofLength: maxLength)
+        if rc == 0 { return .timeout }
+        if rc < 0 { return .eof }
+        let revents = pfd.revents
+        if revents & Int16(POLLIN) != 0 {
+            let data = handle.readData(ofLength: maxLength)
+            return data.isEmpty ? .eof : .data(data)
+        }
+        if revents & (Int16(POLLHUP) | Int16(POLLERR) | Int16(POLLNVAL)) != 0 {
+            let data = handle.readData(ofLength: maxLength)
+            return data.isEmpty ? .eof : .data(data)
+        }
+        return .timeout
     }
 
     private func ensurePixelBufferPool() {
