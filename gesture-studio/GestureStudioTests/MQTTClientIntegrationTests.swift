@@ -95,12 +95,25 @@ final class MQTTClientIntegrationTests: XCTestCase {
 
 // MARK: - Fake broker
 
-private final class FakeMQTTBroker {
+private final class FakeMQTTBroker: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "com.dylandahl.gesturestudio.fake-mqtt-broker")
-    private(set) var acceptedConnection = false
-    private(set) var sawConnect = false
+    private let lock = NSLock()
+    private var accepted = false
+    private var connectedMQTT = false
     private var portValue: UInt16?
+
+    var acceptedConnection: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return accepted
+    }
+
+    var sawConnect: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return connectedMQTT
+    }
 
     init() throws {
         listener = try NWListener(using: .tcp, on: .any)
@@ -112,7 +125,9 @@ private final class FakeMQTTBroker {
             guard let self else { return }
             if case .ready = state {
                 if let port = self.listener.port?.rawValue {
+                    self.lock.lock()
                     self.portValue = port
+                    self.lock.unlock()
                 }
                 ready.signal()
             }
@@ -130,10 +145,16 @@ private final class FakeMQTTBroker {
     func waitForPort(timeout: TimeInterval) throws -> UInt16 {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if let portValue { return portValue }
+            lock.lock()
+            let port = portValue
+            lock.unlock()
+            if let port { return port }
             Thread.sleep(forTimeInterval: 0.01)
         }
-        if let portValue { return portValue }
+        lock.lock()
+        let port = portValue
+        lock.unlock()
+        if let port { return port }
         throw NSError(domain: "FakeMQTTBroker", code: 2, userInfo: [
             NSLocalizedDescriptionKey: "no port",
         ])
@@ -144,7 +165,9 @@ private final class FakeMQTTBroker {
     }
 
     private func handle(_ connection: NWConnection) {
-        acceptedConnection = true
+        lock.lock()
+        accepted = true
+        lock.unlock()
         connection.start(queue: queue)
         receive(on: connection)
     }
@@ -155,7 +178,9 @@ private final class FakeMQTTBroker {
             if let data, !data.isEmpty {
                 // MQTT CONNECT starts with 0x10
                 if data[data.startIndex] & 0xF0 == 0x10 {
-                    self.sawConnect = true
+                    self.lock.lock()
+                    self.connectedMQTT = true
+                    self.lock.unlock()
                     // CONNACK: type 0x20, remaining length 2, flags 0, return code 0
                     let connack = Data([0x20, 0x02, 0x00, 0x00])
                     connection.send(content: connack, completion: .contentProcessed { _ in })

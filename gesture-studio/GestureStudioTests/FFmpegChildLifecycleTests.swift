@@ -40,7 +40,11 @@ final class FFmpegChildLifecycleTests: XCTestCase {
         while Date() < drainDeadline, source.stderrAcceptedBytes < 1024 {
             Thread.sleep(forTimeInterval: 0.02)
         }
-        XCTAssertGreaterThan(source.stderrAcceptedBytes, 0, "stderr drain should accept spew")
+        XCTAssertGreaterThanOrEqual(
+            source.stderrAcceptedBytes,
+            65536,
+            "stderr drain must accept >64KB spew, got \(source.stderrAcceptedBytes)"
+        )
 
         source.stopAndWaitForChild()
         Thread.sleep(forTimeInterval: 0.2)
