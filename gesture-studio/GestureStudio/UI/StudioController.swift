@@ -19,6 +19,18 @@ public final class StudioController: ObservableObject {
     @Published public var cameraAccess: CameraAccess = .notDetermined
     @Published public var connectionStatus: String = "idle"
     @Published public var hintVisible = true
+    /// The how-to-play card is open.
+    @Published public var showHelp = false
+    /// A string is being moved (shows the trash corner).
+    @Published public var editingString = false
+    /// Set by the app to open the update check.
+    public var onCheckForUpdates: (@MainActor () -> Void)?
+    public var appVersion: String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let short = info["CFBundleShortVersionString"] as? String ?? "1.0"
+        let build = info["CFBundleVersion"] as? String ?? "1"
+        return "\(short) (\(build))"
+    }
     @Published public var liveNote = ""
     @Published public var scaleName: ScaleName = .pentatonic
     /// What the strings sound like; remembered between launches.
@@ -794,6 +806,8 @@ public final class StudioController: ObservableObject {
         strings = session.strings.strings
         trashHot = session.strings.trashHot
         draftString = session.strings.draft
+        let editing = session.strings.edit != nil
+        if editing != editingString { editingString = editing }
         liveNote = session.strings.liveNote
         hintVisible = session.strings.hintVisible
         syncXRayWindow()

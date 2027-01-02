@@ -5,6 +5,7 @@ import SwiftUI
 struct GestureStudioApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var controller = StudioController()
+    @StateObject private var updater = AppUpdater()
 
     var body: some Scene {
         WindowGroup("Gesture Studio") {
@@ -13,6 +14,7 @@ struct GestureStudioApp: App {
                 .frame(minWidth: controller.cursorMode ? 280 : 900, minHeight: controller.cursorMode ? 170 : 600)
                 .onAppear {
                     appDelegate.controller = controller
+                    controller.onCheckForUpdates = { [weak updater] in updater?.checkNow() }
                 }
                 .onDisappear {
                     controller.shutdown()
@@ -22,6 +24,13 @@ struct GestureStudioApp: App {
         .windowResizability(.contentSize)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { updater.checkNow() }
+                    .disabled(!updater.canCheck)
+            }
+            CommandGroup(replacing: .help) {
+                Button("How to Play") { controller.showHelp = true }
+            }
         }
 
         // Menu bar icon: shows the mode and switches it.
@@ -41,6 +50,8 @@ struct GestureStudioApp: App {
                 .keyboardShortcut("m", modifiers: [.control, .option])
             Text("Or hold a peace sign still for a second")
             Divider()
+            Button("Check for Updates…") { updater.checkNow() }
+                .disabled(!updater.canCheck)
             Button("Quit Gesture Studio") { NSApp.terminate(nil) }
         } label: {
             Image(systemName: controller.mode == .control ? "cursorarrow.rays" : "hand.raised.fill")

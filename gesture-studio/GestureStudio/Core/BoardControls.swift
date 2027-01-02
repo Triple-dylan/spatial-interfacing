@@ -24,30 +24,40 @@ public struct BoardTarget: Equatable, Sendable, Identifiable {
 
 /// Layout of the buttons and delete handles, shared by gestures and drawing.
 public enum BoardLayout {
-    public static let buttonSize = Vec2(120, 40)
-    public static let buttonGap = 10.0
-    public static let margin = 20.0
+    /// The slim bar across the top of the window.
+    public static let barHeight = 56.0
+    public static let controlHeight = 32.0
+    public static let buttonGap = 8.0
+    public static let margin = 16.0
     public static let handleSize = 30.0
+    public static let iconButtonSize = 32.0
 
+    /// Clear, X-ray and Control mode, left side of the top bar.
     public static func buttons() -> [BoardTarget] {
-        [
-            BoardTarget(
-                id: "clear",
-                rect: CGRectLike(x: margin, y: margin, w: buttonSize.x, h: buttonSize.y),
-                action: .clearBoard
-            ),
-            BoardTarget(
-                id: "xray",
-                rect: CGRectLike(x: margin + buttonSize.x + buttonGap, y: margin, w: buttonSize.x, h: buttonSize.y),
-                action: .toggleXRay
-            ),
-            BoardTarget(
-                id: "cursor",
-                rect: CGRectLike(x: margin + 2 * (buttonSize.x + buttonGap), y: margin, w: buttonSize.x, h: buttonSize.y),
-                action: .toggleCursor
-            ),
-        ]
+        let y = (barHeight - controlHeight) / 2
+        var x = margin
+        var out: [BoardTarget] = []
+        for (id, width, action) in [("clear", 100.0, BoardTarget.Action.clearBoard),
+                                    ("xray", 92.0, .toggleXRay),
+                                    ("cursor", 136.0, .toggleCursor)] {
+            out.append(BoardTarget(id: id, rect: CGRectLike(x: x, y: y, w: width, h: controlHeight), action: action))
+            x += width + buttonGap
+        }
+        return out
     }
+
+    /// The settings gear, far right of the top bar, with the help button beside it.
+    public static func gearButton(viewWidth: Double) -> CGRectLike {
+        CGRectLike(x: viewWidth - margin - iconButtonSize, y: (barHeight - iconButtonSize) / 2, w: iconButtonSize, h: iconButtonSize)
+    }
+
+    public static func helpButton(viewWidth: Double) -> CGRectLike {
+        let g = gearButton(viewWidth: viewWidth)
+        return CGRectLike(x: g.x - buttonGap - iconButtonSize, y: g.y, w: iconButtonSize, h: iconButtonSize)
+    }
+
+    /// Room kept at the right of the bar for the help and settings buttons.
+    public static let instrumentRightInset = margin + 2 * iconButtonSize + 2 * buttonGap + 4
 
     /// Delete handle beside a string's middle, on the upper side of the string.
     public static func deleteHandle(for s: HarpString) -> CGRectLike {
@@ -58,22 +68,22 @@ public enum BoardLayout {
         return CGRectLike(x: c.x - handleSize / 2, y: c.y - handleSize / 2, w: handleSize, h: handleSize)
     }
 
-    public static let instrumentButtonSize = Vec2(92, 32)
+    public static let instrumentButtonSize = Vec2(84, 32)
 
-    /// Acoustic / Electric / Harp picker in the top-right corner.
+    /// Acoustic / Electric / Harp, one joined control at the right of the top bar.
     public static func instrumentButtons(viewWidth: Double) -> [BoardTarget] {
         let all = Instrument.allCases
-        let gap = 6.0
-        let total = Double(all.count) * instrumentButtonSize.x + Double(all.count - 1) * gap
-        var x = viewWidth - margin - total
+        let total = Double(all.count) * instrumentButtonSize.x
+        var x = viewWidth - instrumentRightInset - total
+        let y = (barHeight - instrumentButtonSize.y) / 2
         var out: [BoardTarget] = []
         for i in all {
             out.append(BoardTarget(
                 id: "sound.\(i.rawValue)",
-                rect: CGRectLike(x: x, y: margin + 4, w: instrumentButtonSize.x, h: instrumentButtonSize.y),
+                rect: CGRectLike(x: x, y: y, w: instrumentButtonSize.x, h: instrumentButtonSize.y),
                 action: .selectInstrument(i)
             ))
-            x += instrumentButtonSize.x + gap
+            x += instrumentButtonSize.x
         }
         return out
     }

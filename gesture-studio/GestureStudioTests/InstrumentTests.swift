@@ -6,7 +6,9 @@ final class InstrumentTests: XCTestCase {
     func testPickerSitsTopRightAndSwitchesTheSound() {
         let buttons = BoardLayout.instrumentButtons(viewWidth: 1280)
         XCTAssertEqual(buttons.map(\.action), [.selectInstrument(.acousticGuitar), .selectInstrument(.electricGuitar), .selectInstrument(.harp)])
-        XCTAssertEqual(buttons.last!.rect.maxX, 1280 - BoardLayout.margin, accuracy: 1e-9)
+        XCTAssertEqual(buttons.last!.rect.maxX, 1280 - BoardLayout.instrumentRightInset, accuracy: 1e-9)
+        XCTAssertLessThan(buttons.last!.rect.maxX, BoardLayout.helpButton(viewWidth: 1280).x, "leaves room for help and settings")
+        XCTAssertGreaterThan(buttons.first!.rect.x, BoardLayout.buttons().last!.rect.maxX + 150, "room for the mode badge even at the smallest window")
         XCTAssertEqual(Instrument.default, .acousticGuitar)
 
         var session = StudioSession(viewSize: Vec2(1280, 800))

@@ -10,7 +10,10 @@ struct GestureOverlayView: View {
 
     private var canvas: some View {
         Canvas { context, size in
-            drawTrash(context: &context, size: size)
+            // The trash corner only shows while you move a string toward it.
+            if controller.editingString || controller.trashHot {
+                drawTrash(context: &context, size: size)
+            }
             for string in controller.strings {
                 drawString(string, context: &context)
             }
