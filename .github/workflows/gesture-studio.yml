@@ -13,6 +13,8 @@ on:
 jobs:
   test-and-build:
     runs-on: macos-latest
+    permissions:
+      contents: write
     defaults:
       run:
         working-directory: gesture-studio
@@ -47,26 +49,10 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
-  # A double-click Mac app of the newest work, published as the "latest" release.
-  package-app:
-    needs: test-and-build
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/throw-animation')
-    runs-on: macos-latest
-    permissions:
-      contents: write
-    defaults:
-      run:
-        working-directory: gesture-studio
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
-      - name: Generate Xcode project
-        run: xcodegen generate
-
-      - name: Build the app (Apple Silicon and Intel)
+      # A double-click Mac app of the newest work, published as the "latest" release.
+      # Done in this job: a second Mac runner can wait in line for a long time.
+      - name: Package the app (Apple Silicon and Intel)
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/throw-animation')
         run: |
           xcodebuild \
             -project GestureStudio.xcodeproj \
@@ -84,6 +70,7 @@ jobs:
           ls -la "$RUNNER_TEMP/Gesture-Studio.zip"
 
       - name: Publish as the "latest" release
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/throw-animation')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
