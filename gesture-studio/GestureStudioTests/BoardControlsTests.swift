@@ -49,8 +49,8 @@ final class BoardControlsTests: XCTestCase {
         XCTAssertTrue(session.strings.strings.isEmpty, "holding a fingertip on ✕ deletes the string")
     }
 
-    func testOnlyClearBoardButtonIsLeft() {
-        XCTAssertEqual(BoardLayout.buttons().map(\.action), [.clearBoard])
+    func testButtonsAreClearBoardAndXRay() {
+        XCTAssertEqual(BoardLayout.buttons().map(\.action), [.clearBoard, .toggleXRay])
     }
 
 }

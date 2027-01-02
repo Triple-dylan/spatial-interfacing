@@ -5,6 +5,8 @@ public struct BoardTarget: Equatable, Sendable, Identifiable {
     public enum Action: Equatable, Sendable {
         case clearBoard
         case deleteString(Int)
+        case toggleXRay
+        case closeXRay
     }
 
     public var id: String
@@ -26,11 +28,18 @@ public enum BoardLayout {
     public static let handleSize = 30.0
 
     public static func buttons() -> [BoardTarget] {
-        [BoardTarget(
-            id: "clear",
-            rect: CGRectLike(x: margin, y: margin, w: buttonSize.x, h: buttonSize.y),
-            action: .clearBoard
-        )]
+        [
+            BoardTarget(
+                id: "clear",
+                rect: CGRectLike(x: margin, y: margin, w: buttonSize.x, h: buttonSize.y),
+                action: .clearBoard
+            ),
+            BoardTarget(
+                id: "xray",
+                rect: CGRectLike(x: margin + buttonSize.x + buttonGap, y: margin, w: buttonSize.x, h: buttonSize.y),
+                action: .toggleXRay
+            ),
+        ]
     }
 
     /// Delete handle beside a string's middle, on the upper side of the string.
@@ -42,8 +51,11 @@ public enum BoardLayout {
         return CGRectLike(x: c.x - handleSize / 2, y: c.y - handleSize / 2, w: handleSize, h: handleSize)
     }
 
-    public static func targets(strings: [HarpString]) -> [BoardTarget] {
+    public static func targets(strings: [HarpString], xray: XRayWindow = XRayWindow()) -> [BoardTarget] {
         var out = buttons()
+        if xray.isOpen {
+            out.append(BoardTarget(id: "xray.close", rect: xray.closeHandle, action: .closeXRay))
+        }
         for s in strings {
             out.append(BoardTarget(id: "del.string.\(s.id)", rect: deleteHandle(for: s), action: .deleteString(s.id)))
         }

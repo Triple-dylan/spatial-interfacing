@@ -81,6 +81,8 @@ struct ContentView: View {
                 }
 
 
+                XRayWindowView()
+
                 GestureOverlayView()
                     .allowsHitTesting(false)
 
@@ -154,7 +156,7 @@ struct ContentView: View {
     }
 
     private var hintPill: some View {
-        Text("Pinch, stretch and let go to make a string · strum with open fingers · hold a fingertip on ✕ to delete")
+        Text(controller.xrayOpen ? "X-ray: pinch inside the window to move it · pinch a corner to resize · hold a fingertip on ✕ to close" : "Pinch, stretch and let go to make a string · strum with open fingers · hold a fingertip on ✕ to delete")
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(.white.opacity(0.92))
             .padding(.horizontal, 14)
@@ -201,7 +203,7 @@ struct ContentView: View {
                 .controlSize(.small)
             }
 
-            Text("· C clear · R rotate · M mirror · S scale (\(controller.scaleName.rawValue)) · D debug · P perf")
+            Text("· X x-ray · C clear · R rotate · M mirror · S scale (\(controller.scaleName.rawValue)) · D debug · P perf")
                 .font(.system(size: 11))
                 .foregroundStyle(.white.opacity(0.85))
         }
@@ -219,6 +221,7 @@ struct ContentView: View {
         case "d": controller.showDebugJoints.toggle()
         case "p": controller.showPerf.toggle()
         case "c": controller.clearBoard()
+        case "x": controller.perform(.toggleXRay)
         case "r": controller.rotateVideo()
         default: break
         }

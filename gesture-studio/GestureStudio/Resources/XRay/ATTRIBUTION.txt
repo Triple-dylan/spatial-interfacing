@@ -1,0 +1,6 @@
+Bone pictures rendered from BodyParts3D, (c) The Database Center for Life Science,
+licensed under CC Attribution 4.0 International
+(https://creativecommons.org/licenses/by/4.0/). Changes: the 3D skeleton models were
+rendered into 2D X-ray style images, tone mapped and grouped by body part.
+Source: https://dbarchive.biosciencedbc.jp/en/bodyparts3d/
+Regenerate with tools/xray/build_assets.py.

@@ -13,6 +13,8 @@ public enum GestureEvent: Equatable, Sendable {
     case grabStart(kind: GrabKind, id: Int, trackID: Int)
     case grabRelease(kind: GrabKind, id: Int, trackID: Int)
     case boardCleared
+    case xrayOpened
+    case xrayClosed
 }
 
 public enum TipKind: String, Sendable, Equatable {
@@ -57,6 +59,8 @@ public struct GestureEventCollector {
         case let .grabStart(kind, id, tid): return "grabStart:\(kind.rawValue):\(id):\(tid)"
         case let .grabRelease(kind, id, tid): return "grabRelease:\(kind.rawValue):\(id):\(tid)"
         case .boardCleared: return "boardCleared"
+        case .xrayOpened: return "xrayOpened"
+        case .xrayClosed: return "xrayClosed"
         }
     }
 }

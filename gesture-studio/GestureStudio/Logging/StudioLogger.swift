@@ -53,6 +53,8 @@ public final class StudioLogger: @unchecked Sendable {
         case let .grabStart(kind, id, tid): logEvent("grab_start \(kind.rawValue)=\(id) track=\(tid)")
         case let .grabRelease(kind, id, tid): logEvent("grab_release \(kind.rawValue)=\(id) track=\(tid)")
         case .boardCleared: logEvent("board_cleared")
+        case .xrayOpened: logEvent("xray_opened")
+        case .xrayClosed: logEvent("xray_closed")
         }
     }
 

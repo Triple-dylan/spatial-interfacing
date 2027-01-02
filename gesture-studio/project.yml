@@ -21,6 +21,12 @@ targets:
     platform: macOS
     sources:
       - path: GestureStudio
+        excludes:
+          - Resources/XRay/**
+      # Bone pictures for the X-ray window, kept as one folder in the app bundle.
+      - path: GestureStudio/Resources/XRay
+        type: folder
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.dylandahl.gesturestudio

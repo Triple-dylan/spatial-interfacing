@@ -10,6 +10,9 @@ struct BoardControlsView: View {
             ForEach(BoardLayout.buttons()) { target in
                 button(target)
             }
+            if controller.xrayOpen {
+                handle(BoardTarget(id: "xray.close", rect: controller.xrayCloseHandle, action: .closeXRay))
+            }
             ForEach(controller.strings) { string in
                 handle(BoardTarget(
                     id: "del.string.\(string.id)",
@@ -21,11 +24,14 @@ struct BoardControlsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func isSelected(_ target: BoardTarget) -> Bool { false }
+    private func isSelected(_ target: BoardTarget) -> Bool {
+        target.action == .toggleXRay && controller.xrayOpen
+    }
 
     private func title(_ target: BoardTarget) -> String {
         switch target.action {
         case .clearBoard: return "Clear board"
+        case .toggleXRay: return "X-ray"
         default: return ""
         }
     }

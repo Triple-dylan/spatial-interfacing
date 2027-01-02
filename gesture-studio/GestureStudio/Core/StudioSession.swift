@@ -8,6 +8,8 @@ public struct StudioSession {
     public var viewSize: Vec2
     /// Fingertip holds on buttons and delete handles.
     public var dwell = DwellPress()
+    /// The X-ray window (closed until the X-ray button is pressed).
+    public var xray = XRayWindow()
     private var lastFrameMs: Double?
 
     public init(viewSize: Vec2 = Vec2(1280, 800)) {
@@ -18,6 +20,7 @@ public struct StudioSession {
     public mutating func resize(to size: Vec2) {
         viewSize = size
         strings.resize(to: size)
+        xray.fit(to: size)
     }
 
     /// Process a frame at most once (by sequence). Returns emitted events.
@@ -33,7 +36,7 @@ public struct StudioSession {
 
     /// Buttons and delete handles on screen right now.
     public var targets: [BoardTarget] {
-        BoardLayout.targets(strings: strings.strings)
+        BoardLayout.targets(strings: strings.strings, xray: xray)
     }
 
     /// Run a button or delete handle, from a fingertip hold or a mouse click.
@@ -44,6 +47,17 @@ public struct StudioSession {
             return [.boardCleared]
         case let .deleteString(id):
             return strings.deleteString(id: id) ? [.stringDeleted(id: id)] : []
+        case .toggleXRay:
+            if xray.isOpen {
+                xray.close()
+                return [.xrayClosed]
+            }
+            xray.open(viewSize: viewSize)
+            return [.xrayOpened]
+        case .closeXRay:
+            guard xray.isOpen else { return [] }
+            xray.close()
+            return [.xrayClosed]
         }
     }
 
@@ -63,7 +77,10 @@ public struct StudioSession {
             events.append(contentsOf: perform(target.action))
         }
 
-        events.append(contentsOf: strings.update(tracks: frame.tracks, nowMs: nowMs))
+        // Pinches on the X-ray window move or resize it instead of making strings.
+        let windowHands = xray.update(tracks: frame.tracks, viewSize: viewSize)
+        let stringTracks = windowHands.isEmpty ? frame.tracks : frame.tracks.filter { !windowHands.contains($0.id) }
+        events.append(contentsOf: strings.update(tracks: stringTracks, nowMs: nowMs))
         return events
     }
 
