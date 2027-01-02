@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run Gesture Studio unit tests (macOS scheme).
+# Run Spatial Interface unit tests (macOS scheme).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"

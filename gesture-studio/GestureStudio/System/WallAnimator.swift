@@ -232,6 +232,83 @@ public final class WallAnimator {
         ringScreen = nil
     }
 
+    // MARK: calibration target
+
+    private var calTarget: CALayer?
+    private var calRing: CAShapeLayer?
+    private var calLabel: CATextLayer?
+    private var calScreen: NSScreen?
+
+    /// A glowing target to point at, with a ring that fills while you hold still.
+    /// `p` is in cursor coordinates (top-left origin).
+    public func showCalibrationTarget(at p: CGPoint, step: Int, progress: Double, primaryHeight: Double) {
+        let cocoa = CGPoint(x: p.x, y: CGFloat(primaryHeight) - p.y)
+        guard let s = Self.screen(containing: cocoa) else { return }
+        let root = overlay(for: s)
+        if calTarget == nil || calScreen != s {
+            hideCalibrationTarget()
+            let g = CALayer()
+            let dot = CAShapeLayer()
+            dot.path = CGPath(ellipseIn: CGRect(x: -9, y: -9, width: 18, height: 18), transform: nil)
+            dot.fillColor = Self.controlColor.cgColor
+            dot.shadowColor = Self.controlColor.cgColor
+            dot.shadowOpacity = 1
+            dot.shadowRadius = 12
+            dot.shadowOffset = .zero
+            let track = CAShapeLayer()
+            track.path = CGPath(ellipseIn: CGRect(x: -34, y: -34, width: 68, height: 68), transform: nil)
+            track.fillColor = NSColor.black.withAlphaComponent(0.35).cgColor
+            track.strokeColor = NSColor.white.withAlphaComponent(0.35).cgColor
+            track.lineWidth = 5
+            let ring = CAShapeLayer()
+            let path = CGMutablePath()
+            path.addArc(center: .zero, radius: 34, startAngle: .pi / 2, endAngle: .pi / 2 - 2 * .pi, clockwise: true)
+            ring.path = path
+            ring.fillColor = nil
+            ring.strokeColor = Self.controlColor.cgColor
+            ring.lineWidth = 5
+            ring.lineCap = .round
+            ring.strokeEnd = 0
+            let label = CATextLayer()
+            label.fontSize = 15
+            label.foregroundColor = NSColor.white.cgColor
+            label.alignmentMode = .center
+            label.contentsScale = s.backingScaleFactor
+            label.frame = CGRect(x: -140, y: -70, width: 280, height: 22)
+            label.shadowOpacity = 0.9
+            label.shadowRadius = 3
+            label.shadowOffset = .zero
+            g.addSublayer(track)
+            g.addSublayer(ring)
+            g.addSublayer(dot)
+            g.addSublayer(label)
+            root.addSublayer(g)
+            calTarget = g
+            calRing = ring
+            calLabel = label
+            calScreen = s
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let local = Self.local(cocoa, on: s)
+        calTarget?.position = local
+        calRing?.strokeEnd = CGFloat(progress)
+        // Keep the words inside the screen.
+        let below = local.y > s.frame.height / 2
+        calLabel?.frame = CGRect(x: local.x < s.frame.width / 2 ? -20 : -260, y: below ? -70 : 48, width: 280, height: 22)
+        calLabel?.alignmentMode = local.x < s.frame.width / 2 ? .left : .right
+        calLabel?.string = "Point here and hold still (\(step + 1) of 4)"
+        CATransaction.commit()
+    }
+
+    public func hideCalibrationTarget() {
+        calTarget?.removeFromSuperlayer()
+        calTarget = nil
+        calRing = nil
+        calLabel = nil
+        calScreen = nil
+    }
+
     // MARK: moves
 
     /// Pick the window up: a glowing card lifts off it.

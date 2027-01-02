@@ -62,6 +62,8 @@ public final class StudioLogger: @unchecked Sendable {
         case let .grabWindow(g):
             if case .move = g { break }
             logEvent("grab_window \(g)")
+        case .calibrated: logEvent("cursor_calibrated")
+        case .calibrationFailed: logEvent("cursor_calibration_failed")
         }
     }
 

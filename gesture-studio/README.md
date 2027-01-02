@@ -1,4 +1,4 @@
-# Gesture Studio
+# Spatial Interface
 
 Native macOS 15+ / Apple Silicon hand-gesture harp + X-ray windows. Built by **Bob the Buidler**.
 

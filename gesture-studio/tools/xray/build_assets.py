@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Renders the X-ray bone pictures for Gesture Studio from BodyParts3D.
+"""Renders the X-ray bone pictures for Spatial Interface from BodyParts3D.
 
 BodyParts3D, (c) The Database Center for Life Science, CC BY 4.0.
 Get the packed meshes (atlas.json and body-*.bin, gunzipped) from

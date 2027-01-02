@@ -1,4 +1,4 @@
-name: Gesture Studio
+name: Spatial Interface
 
 on:
   push:
@@ -54,7 +54,7 @@ jobs:
       # Signs every build with the same self-made certificate, so macOS keeps the
       # camera and Accessibility permissions across updates.
       - name: Load the signing certificate
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/polish-and-updates')
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/precise-control')
         env:
           CERT_P12: ${{ secrets.GESTURE_STUDIO_CERT_P12 }}
           CERT_PASSWORD: ${{ secrets.GESTURE_STUDIO_CERT_PASSWORD }}
@@ -73,16 +73,16 @@ jobs:
           security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$CERT_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KCPASS" "$KC" >/dev/null
           security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
-          security find-certificate -c "Gesture Studio Self-Signed" -p "$KC" > "$RUNNER_TEMP/cert.pem"
+          security find-certificate -c "Spatial Interface Self-Signed" -p "$KC" > "$RUNNER_TEMP/cert.pem"
           sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$RUNNER_TEMP/cert.pem"
           rm -f "$RUNNER_TEMP/cert.p12"
           security find-identity -p codesigning "$KC"
-          ID=$(security find-identity -p codesigning "$KC" | awk '/Gesture Studio Self-Signed/ {print $2; exit}')
+          ID=$(security find-identity -p codesigning "$KC" | awk '/Spatial Interface Self-Signed/ {print $2; exit}')
           test -n "$ID"
           echo "SIGN_ID=$ID" >> "$GITHUB_ENV"
 
       - name: Package the app (Apple Silicon and Intel)
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/polish-and-updates')
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/precise-control')
         run: |
           xcodebuild \
             -project GestureStudio.xcodeproj \
@@ -113,7 +113,7 @@ jobs:
 
       # The update feed the app checks: signed with the update key so only real builds install.
       - name: Write the update feed
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/polish-and-updates')
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/precise-control')
         env:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
@@ -131,7 +131,7 @@ jobs:
           cat "$RUNNER_TEMP/appcast.xml"
 
       - name: Publish as the "latest" release
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/polish-and-updates')
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/precise-control')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

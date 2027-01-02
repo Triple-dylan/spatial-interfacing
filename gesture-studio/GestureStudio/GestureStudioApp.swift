@@ -49,6 +49,7 @@ struct GestureStudioApp: App {
             Button("Switch mode") { controller.toggleMode() }
                 .keyboardShortcut("m", modifiers: [.control, .option])
             Text("Or hold a peace sign still for a second")
+            Button("Calibrate Control Mode…") { controller.startCalibration() }
             Divider()
             Button("Check for Updates…") { updater.checkNow() }
                 .disabled(!updater.canCheck)
