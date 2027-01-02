@@ -50,13 +50,8 @@ public final class StudioLogger: @unchecked Sendable {
                 "pluck string=\(sid) freq=\(String(format: "%.2f", freq)) track=\(tid) tip=\(tip.rawValue) "
                     + "velocity=\(String(format: "%.2f", velocity))"
             )
-        case let .windowCreated(id): logEvent("window_created id=\(id)")
-        case let .windowLocked(id, rect):
-            logEvent("window_locked id=\(id) rect=\(Int(rect.w))x\(Int(rect.h))@\(Int(rect.x)),\(Int(rect.y))")
-        case let .windowDeleted(id): logEvent("window_deleted id=\(id)")
         case let .grabStart(kind, id, tid): logEvent("grab_start \(kind.rawValue)=\(id) track=\(tid)")
         case let .grabRelease(kind, id, tid): logEvent("grab_release \(kind.rawValue)=\(id) track=\(tid)")
-        case let .toolSelected(tool): logEvent("tool_selected \(tool.rawValue)")
         case .boardCleared: logEvent("board_cleared")
         }
     }

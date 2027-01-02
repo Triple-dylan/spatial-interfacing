@@ -73,29 +73,4 @@ public enum PreviewMapping {
         return Vec2(nx, ny)
     }
 
-    /// Normalized crop of the video frame that appears under `windowRect` on screen.
-    /// Uses the same aspect-fill + mirror transform as the preview — never squashes the whole frame.
-    public static func xrayVideoCrop(
-        windowRect: CGRectLike,
-        videoSize: Vec2,
-        viewSize: Vec2,
-        mirrored: Bool
-    ) -> CGRectLike? {
-        guard let tl = viewPointToCaptureDevice(
-            Vec2(windowRect.minX, windowRect.minY),
-            videoSize: videoSize, viewSize: viewSize, mirrored: mirrored
-        ),
-        let br = viewPointToCaptureDevice(
-            Vec2(windowRect.maxX, windowRect.maxY),
-            videoSize: videoSize, viewSize: viewSize, mirrored: mirrored
-        ) else {
-            return nil
-        }
-        // After optional mirror, tl.x/br.x may be swapped in capture space.
-        let x0 = min(tl.x, br.x)
-        let x1 = max(tl.x, br.x)
-        let y0 = min(tl.y, br.y)
-        let y1 = max(tl.y, br.y)
-        return CGRectLike(x: x0, y: y0, w: x1 - x0, h: y1 - y0)
-    }
 }

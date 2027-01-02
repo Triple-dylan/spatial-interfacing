@@ -4,7 +4,6 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject private var controller: StudioController
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var keyMonitor: Any?
 
     var body: some View {
@@ -37,7 +36,6 @@ struct ContentView: View {
         }
         .background(Color.black)
         .task {
-            controller.session.windows.reduceMotion = reduceMotion
             guard !RuntimeContext.isRunningTests else {
                 controller.cameraAccess = .authorized
                 return
@@ -82,7 +80,6 @@ struct ContentView: View {
                         .allowsHitTesting(false)
                 }
 
-                XRayImagesView()
 
                 GestureOverlayView()
                     .allowsHitTesting(false)
@@ -157,7 +154,7 @@ struct ContentView: View {
     }
 
     private var hintPill: some View {
-        Text("One hand: pinch, stretch and let go for a string · Both hands: pinch and pull apart for an X-ray box · hold a fingertip on ✕ to delete")
+        Text("Pinch, stretch and let go to make a string · strum with open fingers · hold a fingertip on ✕ to delete")
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(.white.opacity(0.92))
             .padding(.horizontal, 14)

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Tool buttons, clear button and ✕ delete handles. Press with the mouse, or
+/// Clear button and ✕ delete handles. Press with the mouse, or
 /// hold an open fingertip on one until its ring fills.
 struct BoardControlsView: View {
     @EnvironmentObject private var controller: StudioController
@@ -9,13 +9,6 @@ struct BoardControlsView: View {
         ZStack(alignment: .topLeading) {
             ForEach(BoardLayout.buttons()) { target in
                 button(target)
-            }
-            ForEach(controller.windows) { window in
-                handle(BoardTarget(
-                    id: "del.window.\(window.id)",
-                    rect: BoardLayout.deleteHandle(for: window),
-                    action: .deleteWindow(window.id)
-                ))
             }
             ForEach(controller.strings) { string in
                 handle(BoardTarget(
@@ -28,14 +21,10 @@ struct BoardControlsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func isSelected(_ target: BoardTarget) -> Bool {
-        if case let .selectTool(tool) = target.action { return tool == controller.tool }
-        return false
-    }
+    private func isSelected(_ target: BoardTarget) -> Bool { false }
 
     private func title(_ target: BoardTarget) -> String {
         switch target.action {
-        case let .selectTool(tool): return tool.label
         case .clearBoard: return "Clear board"
         default: return ""
         }

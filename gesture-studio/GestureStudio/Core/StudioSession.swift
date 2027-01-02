@@ -4,11 +4,8 @@ import Foundation
 public struct StudioSession {
     public var handTracker = HandTracker()
     public var strings: StringWorld
-    public var windows: WindowWorld
     public var sequencer = FrameSequencer()
     public var viewSize: Vec2
-    /// What a one-hand pinch-and-stretch draws.
-    public private(set) var tool: BoardTool = .strings
     /// Fingertip holds on buttons and delete handles.
     public var dwell = DwellPress()
     private var lastFrameMs: Double?
@@ -16,13 +13,11 @@ public struct StudioSession {
     public init(viewSize: Vec2 = Vec2(1280, 800)) {
         self.viewSize = viewSize
         self.strings = StringWorld(viewSize: viewSize)
-        self.windows = WindowWorld(viewSize: viewSize)
     }
 
     public mutating func resize(to size: Vec2) {
         viewSize = size
         strings.resize(to: size)
-        windows.viewSize = size
     }
 
     /// Process a frame at most once (by sequence). Returns emitted events.
@@ -31,35 +26,24 @@ public struct StudioSession {
         return processFresh(fresh)
     }
 
-    public mutating func selectTool(_ tool: BoardTool) {
-        self.tool = tool
-        windows.drawWithPinch = tool == .xray
-    }
-
-    /// Wipe every string and X-ray box.
+    /// Wipe every string.
     public mutating func clearBoard() {
         strings.clear()
-        windows.clear()
     }
 
     /// Buttons and delete handles on screen right now.
     public var targets: [BoardTarget] {
-        BoardLayout.targets(strings: strings.strings, windows: windows.windows)
+        BoardLayout.targets(strings: strings.strings)
     }
 
     /// Run a button or delete handle, from a fingertip hold or a mouse click.
     public mutating func perform(_ action: BoardTarget.Action) -> [GestureEvent] {
         switch action {
-        case let .selectTool(tool):
-            selectTool(tool)
-            return [.toolSelected(tool)]
         case .clearBoard:
             clearBoard()
             return [.boardCleared]
         case let .deleteString(id):
             return strings.deleteString(id: id) ? [.stringDeleted(id: id)] : []
-        case let .deleteWindow(id):
-            return windows.deleteWindow(id: id) ? [.windowDeleted(id: id)] : []
         }
     }
 
@@ -79,49 +63,7 @@ public struct StudioSession {
             events.append(contentsOf: perform(target.action))
         }
 
-        // Windows take hit-test priority: if a pinch starts inside a window, strings ignore it.
-        let windowEvents = windows.update(tracks: frame.tracks, nowMs: nowMs)
-        events.append(contentsOf: windowEvents)
-
-        let windowBusyTrackIDs: Set<Int> = {
-            var ids = Set<Int>()
-            if let e = windows.edit {
-                ids.insert(e.trackID)
-                e.trackIDs?.forEach { ids.insert($0) }
-            }
-            if let d = windows.draft {
-                ids.insert(d.trackID)
-            }
-            if let partner = windows.pairPartner {
-                ids.insert(partner)
-            }
-            return ids
-        }()
-        // A one-hand string that turned into a two-hand box is dropped.
-        if let d = strings.draft, windowBusyTrackIDs.contains(d.trackID) {
-            strings.cancelDraft()
-        }
-
-        let stringTracks = frame.tracks.map { track -> HandTrack in
-            var t = track
-            if windowBusyTrackIDs.contains(t.id) {
-                // Suppress string pinch edges for tracks owned by window interaction.
-                t.pinchStarted = false
-                t.pinchEnded = false
-                t.pinching = false
-            }
-            return t
-        }
-        let stringEvents = strings.update(tracks: stringTracks, nowMs: nowMs)
-        // Windows already emitted pinch / four-finger edges — drop duplicates from strings.
-        for event in stringEvents {
-            switch event {
-            case .pinchStart, .pinchEnd, .fourFingerStart, .fourFingerEnd:
-                continue
-            default:
-                events.append(event)
-            }
-        }
+        events.append(contentsOf: strings.update(tracks: frame.tracks, nowMs: nowMs))
         return events
     }
 
