@@ -53,6 +53,10 @@ public final class StudioController: ObservableObject {
     @Published public var wallNote = ""
     private var wallNoteUntil: TimeInterval = 0
     private lazy var windowMover = WindowMover()
+    /// Your hand is driving the Mac's cursor (the app shrinks to a corner).
+    @Published public var cursorMode = false
+    private lazy var cursorDriver = CursorDriver()
+    private var savedWindowFrame: NSRect?
     @Published public var fatalInputError: String?
     @Published public var singletonBlocked = false
 
@@ -508,6 +512,7 @@ public final class StudioController: ObservableObject {
                 }
                 if case let .instrumentChanged(i) = event { applyInstrument(i) }
                 if case let .wall(g) = event { performWall(g) }
+                handleCursorEvent(event)
             }
         } else {
             if let peek = mailbox.peek() {
@@ -521,6 +526,9 @@ public final class StudioController: ObservableObject {
 
         updateXRay(now: now)
         if !wallNote.isEmpty, now > wallNoteUntil { wallNote = "" }
+        if session.cursorMode, !RuntimeContext.isRunningTests, let target = session.cursor.target {
+            cursorDriver.glide(toward: target)
+        }
 
         handFrameTimes.removeAll { now - $0 > 1.0 }
         if handFrameTimes.count != trackingFPS { trackingFPS = handFrameTimes.count }
@@ -591,8 +599,54 @@ public final class StudioController: ObservableObject {
             StudioLogger.shared.logGesture(event)
             if case let .instrumentChanged(i) = event { applyInstrument(i) }
             if case let .wall(g) = event { performWall(g) }
+            handleCursorEvent(event)
         }
         applySessionState()
+    }
+
+    private func handleCursorEvent(_ event: GestureEvent) {
+        switch event {
+        case let .mouse(m):
+            guard !RuntimeContext.isRunningTests else { return }
+            cursorDriver.perform(m)
+        case let .cursorMode(on):
+            setCursorMode(on)
+        default:
+            break
+        }
+    }
+
+    /// Turn the hand cursor on or off. On: the app shrinks to a small window in the
+    /// bottom-right corner that stays on top, so you can see and point at the rest.
+    private func setCursorMode(_ on: Bool) {
+        cursorMode = on
+        guard !RuntimeContext.isRunningTests else { return }
+        if on, !WindowMover.hasPermission(prompt: true) {
+            wallNote = "Allow Gesture Studio under System Settings › Privacy & Security › Accessibility so it can move the cursor"
+            wallNoteUntil = CACurrentMediaTime() + 6
+        }
+        if !on { cursorDriver.release() }
+        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
+        if on {
+            savedWindowFrame = window.frame
+            let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? .zero
+            let size = NSSize(width: 360, height: 225)
+            window.contentMinSize = NSSize(width: 280, height: 170)
+            window.level = .floating
+            window.collectionBehavior.insert(.canJoinAllSpaces)
+            window.setFrame(NSRect(x: visible.maxX - size.width - 16, y: visible.minY + 16, width: size.width, height: size.height),
+                            display: true, animate: true)
+        } else {
+            window.level = .normal
+            window.collectionBehavior.remove(.canJoinAllSpaces)
+            if let f = savedWindowFrame { window.setFrame(f, display: true, animate: true) }
+            savedWindowFrame = nil
+        }
+    }
+
+    /// Stop button in the small window (click it with the hand cursor or the mouse).
+    public func stopCursor() {
+        apply(session.perform(.toggleCursor))
     }
 
     /// Throw the window you were using onto the projector, or bring it back.

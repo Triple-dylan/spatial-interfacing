@@ -17,6 +17,8 @@ public enum GestureEvent: Equatable, Sendable {
     case xrayClosed
     case instrumentChanged(Instrument)
     case wall(WallGesture)
+    case mouse(GestureCursor.Mouse)
+    case cursorMode(Bool)
 }
 
 public enum TipKind: String, Sendable, Equatable {
@@ -65,6 +67,8 @@ public struct GestureEventCollector {
         case .xrayClosed: return "xrayClosed"
         case let .instrumentChanged(i): return "instrument:\(i.rawValue)"
         case let .wall(g): return "wall:\(g.rawValue)"
+        case let .mouse(m): return "mouse:\(m)"
+        case let .cursorMode(on): return "cursorMode:\(on)"
         }
     }
 }

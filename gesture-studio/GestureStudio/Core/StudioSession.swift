@@ -14,6 +14,9 @@ public struct StudioSession {
     public var instrument: Instrument = .default
     /// Fist-and-swipe to throw a window onto the projector.
     public var wallThrow = FistThrowDetector()
+    /// Hand drives the Mac's cursor instead of the strings.
+    public var cursorMode = false
+    public var cursor = GestureCursor()
     private var lastFrameMs: Double?
 
     public init(viewSize: Vec2 = Vec2(1280, 800)) {
@@ -62,6 +65,12 @@ public struct StudioSession {
             guard xray.isOpen else { return [] }
             xray.close()
             return [.xrayClosed]
+        case .toggleCursor:
+            cursorMode.toggle()
+            cursor.reset()
+            strings.cancelDraft()
+            dwell.reset()
+            return [.cursorMode(cursorMode)]
         case let .selectInstrument(i):
             guard i != instrument else { return [] }
             instrument = i
@@ -75,6 +84,14 @@ public struct StudioSession {
         var events: [GestureEvent] = []
         let dtMs = lastFrameMs.map { Geometry.clamp(nowMs - $0, 0, 200) } ?? 0
         lastFrameMs = nowMs
+
+        if cursorMode {
+            // Point to move the Mac's cursor, pinch to click; a fist still throws windows.
+            let (wall, fists) = wallThrow.update(tracks: frame.tracks, nowMs: nowMs, viewSize: viewSize)
+            events.append(contentsOf: wall.map { GestureEvent.wall($0) })
+            events.append(contentsOf: cursor.update(tracks: frame.tracks, nowMs: nowMs, viewSize: viewSize, skip: fists).map { GestureEvent.mouse($0) })
+            return events
+        }
 
         // Open-hand index fingertips press buttons and delete handles by holding still on them.
         let fingertips = frame.tracks

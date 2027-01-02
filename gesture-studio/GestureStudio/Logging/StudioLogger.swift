@@ -57,6 +57,8 @@ public final class StudioLogger: @unchecked Sendable {
         case .xrayClosed: logEvent("xray_closed")
         case let .instrumentChanged(i): logEvent("instrument \(i.rawValue)")
         case let .wall(g): logEvent("wall \(g.rawValue)")
+        case .mouse: break
+        case let .cursorMode(on): logEvent("cursor_mode \(on)")
         }
     }
 
