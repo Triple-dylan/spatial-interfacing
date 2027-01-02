@@ -34,7 +34,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.dylandahl.gesturestudio
-        PRODUCT_NAME: Gesture Studio
+        PRODUCT_NAME: Spatial Interface
         PRODUCT_MODULE_NAME: GestureStudio
         INFOPLIST_FILE: GestureStudio/Info.plist
         GENERATE_INFOPLIST_FILE: false
@@ -72,7 +72,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.dylandahl.gesturestudio.tests
         GENERATE_INFOPLIST_FILE: true
-        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Gesture Studio.app/Contents/MacOS/Gesture Studio"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Spatial Interface.app/Contents/MacOS/Spatial Interface"
         BUNDLE_LOADER: "$(TEST_HOST)"
 schemes:
   GestureStudio:

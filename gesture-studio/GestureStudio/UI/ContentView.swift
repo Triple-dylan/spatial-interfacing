@@ -59,7 +59,7 @@ struct ContentView: View {
 
     private var blockedBody: some View {
         VStack(spacing: 12) {
-            Text(controller.fatalInputError ?? "Another Gesture Studio instance is already running.")
+            Text(controller.fatalInputError ?? "Another Spatial Interface instance is already running.")
                 .font(.system(size: 14, design: .monospaced))
                 .foregroundStyle(.red.opacity(0.95))
                 .multilineTextAlignment(.center)

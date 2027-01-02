@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build and launch Gesture Studio on a Mac with Xcode + xcodegen.
+# Build and launch Spatial Interface on a Mac with Xcode + xcodegen.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
@@ -26,7 +26,7 @@ xcodebuild \
   -allowProvisioningUpdates \
   build
 
-APP="./build/Build/Products/Debug/Gesture Studio.app"
+APP="./build/Build/Products/Debug/Spatial Interface.app"
 if [[ ! -d "$APP" ]]; then
   echo "Built app not found at $APP" >&2
   exit 1

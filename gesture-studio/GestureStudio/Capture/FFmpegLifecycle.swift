@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// Single-instance flock, precise child records, and process metrics for Gesture Studio.
+/// Single-instance flock, precise child records, and process metrics for Spatial Interface.
 public enum FFmpegLifecycle {
     public static let huskyHostMarker = "192.168.88.1"
     public static let lockFileName = "gesture-studio.singleton.lock"

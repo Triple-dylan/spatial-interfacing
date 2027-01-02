@@ -196,7 +196,7 @@ public final class StudioController: ObservableObject {
         if !RuntimeContext.isRunningTests {
             if !singletonLock.acquire() {
                 singletonBlocked = true
-                fatalInputError = "Another Gesture Studio instance is already running."
+                fatalInputError = "Another Spatial Interface instance is already running."
                 connectionStatus = fatalInputError ?? "singleton lock failed"
                 StudioLogger.shared.logEvent("singleton_lock_failed")
                 bootstrapped = true
@@ -657,7 +657,7 @@ public final class StudioController: ObservableObject {
         cursorMode = on
         guard !RuntimeContext.isRunningTests else { return }
         if on, !WindowMover.hasPermission(prompt: true) {
-            wallNote = "Allow Gesture Studio under System Settings › Privacy & Security › Accessibility so it can move the cursor"
+            wallNote = "Allow Spatial Interface under System Settings › Privacy & Security › Accessibility so it can move the cursor"
             wallNoteUntil = CACurrentMediaTime() + 6
         }
         if !on {
@@ -743,7 +743,7 @@ public final class StudioController: ObservableObject {
                 return
             }
             guard WindowMover.hasPermission(prompt: true) else {
-                note("Allow Gesture Studio under System Settings › Privacy & Security › Accessibility, then try again", seconds: 6)
+                note("Allow Spatial Interface under System Settings › Privacy & Security › Accessibility, then try again", seconds: 6)
                 return
             }
             let target: GrabbedWindow?

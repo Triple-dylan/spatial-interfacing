@@ -95,7 +95,7 @@ jobs:
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="" \
             CODE_SIGNING_REQUIRED=YES CODE_SIGNING_ALLOWED=YES \
             build
-          APP="build/Build/Products/Release/Gesture Studio.app"
+          APP="build/Build/Products/Release/Spatial Interface.app"
           # Re-sign inside out with the stable certificate (Sparkle's helpers first).
           SPK="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
           sign() { codesign --force --timestamp=none --options runtime --sign "${SIGN_ID:--}" "$@"; }
@@ -108,8 +108,8 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$APP"
           codesign -d -r- "$APP"
           /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist"
-          ditto -c -k --sequesterRsrc --keepParent "$APP" "$RUNNER_TEMP/Gesture-Studio.zip"
-          ls -la "$RUNNER_TEMP/Gesture-Studio.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$RUNNER_TEMP/Spatial-Interface.zip"
+          ls -la "$RUNNER_TEMP/Spatial-Interface.zip"
 
       # The update feed the app checks: signed with the update key so only real builds install.
       - name: Write the update feed
@@ -117,7 +117,7 @@ jobs:
         env:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
-          cp "$RUNNER_TEMP/Gesture-Studio.zip" "$RUNNER_TEMP/Gesture-Studio-$GITHUB_RUN_NUMBER.zip"
+          cp "$RUNNER_TEMP/Spatial-Interface.zip" "$RUNNER_TEMP/Spatial-Interface-$GITHUB_RUN_NUMBER.zip"
           if [ -z "$SPARKLE_ED_PRIVATE_KEY" ]; then
             echo "No update key saved yet: publishing without an update feed."
             exit 0
@@ -125,8 +125,8 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install -q cryptography
           "$RUNNER_TEMP/venv/bin/python" tools/release/appcast.py \
-            "$RUNNER_TEMP/Gesture-Studio-$GITHUB_RUN_NUMBER.zip" "$GITHUB_RUN_NUMBER" \
-            "https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/Gesture-Studio-$GITHUB_RUN_NUMBER.zip" \
+            "$RUNNER_TEMP/Spatial-Interface-$GITHUB_RUN_NUMBER.zip" "$GITHUB_RUN_NUMBER" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/Spatial-Interface-$GITHUB_RUN_NUMBER.zip" \
             "$RUNNER_TEMP/appcast.xml"
           cat "$RUNNER_TEMP/appcast.xml"
 
@@ -135,11 +135,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          FILES=("$RUNNER_TEMP/Gesture-Studio.zip" "$RUNNER_TEMP/Gesture-Studio-$GITHUB_RUN_NUMBER.zip")
+          FILES=("$RUNNER_TEMP/Spatial-Interface.zip" "$RUNNER_TEMP/Spatial-Interface-$GITHUB_RUN_NUMBER.zip")
           if [ -f "$RUNNER_TEMP/appcast.xml" ]; then FILES+=("$RUNNER_TEMP/appcast.xml"); fi
           gh release delete latest --cleanup-tag --yes || true
           gh release create latest "${FILES[@]}" \
             --target "$GITHUB_SHA" \
             --prerelease \
-            --title "Gesture Studio (latest build)" \
-            --notes "Built from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}. Unzip and double-click Gesture Studio. The first time, macOS blocks it because it isn't from the App Store: open System Settings › Privacy & Security, scroll down and click Open Anyway. After that the app updates itself."
+            --title "Spatial Interface (latest build)" \
+            --notes "Built from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}. Unzip and double-click Spatial Interface. The first time, macOS blocks it because it isn't from the App Store: open System Settings › Privacy & Security, scroll down and click Open Anyway."

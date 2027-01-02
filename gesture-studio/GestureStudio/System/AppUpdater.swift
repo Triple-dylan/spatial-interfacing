@@ -2,7 +2,7 @@ import Combine
 import Foundation
 import Sparkle
 
-/// Looks for a newer Gesture Studio on GitHub at every launch (and hourly while
+/// Looks for a newer Spatial Interface on GitHub at every launch (and hourly while
 /// it runs) and installs it in place with one click, so the app never has to be
 /// downloaded by hand again.
 @MainActor

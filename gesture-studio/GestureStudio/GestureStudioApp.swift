@@ -8,7 +8,7 @@ struct GestureStudioApp: App {
     @StateObject private var updater = AppUpdater()
 
     var body: some Scene {
-        WindowGroup("Gesture Studio") {
+        WindowGroup("Spatial Interface") {
             ContentView()
                 .environmentObject(controller)
                 .frame(minWidth: controller.cursorMode ? 280 : 900, minHeight: controller.cursorMode ? 170 : 600)
@@ -52,7 +52,7 @@ struct GestureStudioApp: App {
             Divider()
             Button("Check for Updates…") { updater.checkNow() }
                 .disabled(!updater.canCheck)
-            Button("Quit Gesture Studio") { NSApp.terminate(nil) }
+            Button("Quit Spatial Interface") { NSApp.terminate(nil) }
         } label: {
             Image(systemName: controller.mode == .control ? "cursorarrow.rays" : "hand.raised.fill")
         }

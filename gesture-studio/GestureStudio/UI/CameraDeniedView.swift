@@ -43,11 +43,11 @@ struct CameraDeniedView: View {
     private var message: String {
         switch access {
         case .unavailable:
-            return "Gesture Studio couldn’t find a camera. Connect Continuity Camera or enable the FaceTime HD Camera, then try again."
+            return "Spatial Interface couldn’t find a camera. Connect Continuity Camera or enable the FaceTime HD Camera, then try again."
         case .restricted:
             return "Camera use is restricted on this Mac. Check Screen Time / Parental Controls, or open System Settings → Privacy & Security → Camera."
         default:
-            return "Allow camera access so hand tracking can run. Open System Settings → Privacy & Security → Camera, enable Gesture Studio, then click Try Again."
+            return "Allow camera access so hand tracking can run. Open System Settings → Privacy & Security → Camera, enable Spatial Interface, then click Try Again."
         }
     }
 }
