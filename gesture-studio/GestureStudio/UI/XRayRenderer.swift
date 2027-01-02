@@ -94,19 +94,25 @@ public final class XRayRenderer {
 
     /// Sobel edge strength on a perceptual gray image, with faint texture cut off.
     nonisolated(unsafe) private static let edgeKernel: CIKernel? = CIKernel(source: """
+    vec3 px(sampler p, vec2 d) { return sample(p, samplerTransform(p, d)).rgb; }
     kernel vec4 scannerEdges(sampler p, float gain, float lo, float span) {
         vec2 d = destCoord();
-        float a = sample(p, samplerTransform(p, d + vec2(-1.0, -1.0))).g;
-        float b = sample(p, samplerTransform(p, d + vec2( 0.0, -1.0))).g;
-        float c = sample(p, samplerTransform(p, d + vec2( 1.0, -1.0))).g;
-        float l = sample(p, samplerTransform(p, d + vec2(-1.0,  0.0))).g;
-        float r = sample(p, samplerTransform(p, d + vec2( 1.0,  0.0))).g;
-        float f = sample(p, samplerTransform(p, d + vec2(-1.0,  1.0))).g;
-        float g = sample(p, samplerTransform(p, d + vec2( 0.0,  1.0))).g;
-        float h = sample(p, samplerTransform(p, d + vec2( 1.0,  1.0))).g;
-        float gx = (c + 2.0 * r + h) - (a + 2.0 * l + f);
-        float gy = (f + 2.0 * g + h) - (a + 2.0 * b + c);
-        float e = sqrt(gx * gx + gy * gy) * gain;
+        vec3 a = px(p, d + vec2(-1.0, -1.0));
+        vec3 b = px(p, d + vec2( 0.0, -1.0));
+        vec3 c = px(p, d + vec2( 1.0, -1.0));
+        vec3 l = px(p, d + vec2(-1.0,  0.0));
+        vec3 r = px(p, d + vec2( 1.0,  0.0));
+        vec3 f = px(p, d + vec2(-1.0,  1.0));
+        vec3 g = px(p, d + vec2( 0.0,  1.0));
+        vec3 h = px(p, d + vec2( 1.0,  1.0));
+        vec3 gx = (c + 2.0 * r + h) - (a + 2.0 * l + f);
+        vec3 gy = (f + 2.0 * g + h) - (a + 2.0 * b + c);
+        vec3 m = sqrt(gx * gx + gy * gy);
+        vec3 w = vec3(0.299, 0.587, 0.114);
+        float lx = dot(gx, w);
+        float ly = dot(gy, w);
+        // Brightness outlines, or colour outlines (skin against a pale wall) if stronger.
+        float e = max(sqrt(lx * lx + ly * ly), 0.75 * max(max(m.r, m.g), m.b)) * gain;
         e = pow(clamp((e - lo) / span, 0.0, 1.0), 1.1);
         return vec4(e, e, e, 1.0);
     }
@@ -117,15 +123,15 @@ public final class XRayRenderer {
     /// so the numbers match how the look was tuned on real frames.
     nonisolated public static func scanner(_ image: CIImage, bounds: CGRect) -> CIImage {
         let w = Double(bounds.width)
-        // Gray, in perceptual values, softened so camera noise doesn't light up.
-        let gray = CIFilter.colorControls()
-        gray.inputImage = image
-        gray.saturation = 0
-        guard let linearGray = gray.outputImage else { return image }
-        let perceptual = linearGray.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1.0 / 2.2])
-        let p = perceptual.clampedToExtent()
+        // Colour, in perceptual values, softened so camera noise doesn't light up.
+        let pColor = image.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1.0 / 2.2])
+            .clampedToExtent()
             .applyingGaussianBlur(sigma: max(1.5, w / 450))
             .cropped(to: bounds)
+        let gray = CIFilter.colorControls()
+        gray.inputImage = pColor
+        gray.saturation = 0
+        guard let p = gray.outputImage else { return image }
 
         // Glowing outlines.
         var edgeStrength: CIImage?
@@ -133,7 +139,7 @@ public final class XRayRenderer {
             edgeStrength = kernel.apply(
                 extent: bounds,
                 roiCallback: { _, rect in rect.insetBy(dx: -1, dy: -1) },
-                arguments: [p.clampedToExtent(), 2.2, 0.11, 0.45]
+                arguments: [pColor.clampedToExtent(), 2.2, 0.11, 0.45]
             )
         }
         if edgeStrength == nil {
@@ -161,9 +167,9 @@ public final class XRayRenderer {
         // The picture itself, as a faint dark-cyan hologram.
         let base = p.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1.3])
             .applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: 0.08, y: 0, z: 0, w: 0),
-                "inputGVector": CIVector(x: 0, y: 0.26, z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: 0.33, w: 0),
+                "inputRVector": CIVector(x: 0.1, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: 0.34, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: 0.43, w: 0),
             ])
 
         var out = add(bloom, onto: add(glowing, onto: base))
@@ -183,8 +189,8 @@ public final class XRayRenderer {
         // Darker toward the edges.
         let vignette = CIFilter.vignette()
         vignette.inputImage = out
-        vignette.intensity = 0.8
-        vignette.radius = 1.5
+        vignette.intensity = 0.5
+        vignette.radius = 1.6
         let finished = (vignette.outputImage ?? out).cropped(to: bounds)
         // Back to linear light for display.
         return finished.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 2.2]).cropped(to: bounds)
