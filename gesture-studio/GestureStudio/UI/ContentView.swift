@@ -112,6 +112,26 @@ struct ContentView: View {
                             .padding(.top, 8)
                     }
                     Spacer()
+                    if !controller.trackingSource.isEmpty || !controller.huskyHandStatus.isEmpty {
+                        VStack(alignment: .leading, spacing: 3) {
+                            if !controller.trackingSource.isEmpty {
+                                Text(controller.trackingSource)
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            }
+                            if !controller.huskyHandStatus.isEmpty {
+                                Text(controller.huskyHandStatus)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .opacity(0.8)
+                            }
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 16)
+                        .padding(.bottom, 6)
+                    }
                     HStack(alignment: .bottom) {
                         if controller.showPerf {
                             Text(controller.perfText)
