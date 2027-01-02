@@ -199,7 +199,6 @@ public enum FFmpegLifecycle {
                 "-fflags", "nobuffer",
                 "-flags", "low_delay",
                 "-timeout", "\(networkTimeoutUs)",
-                "-rw_timeout", "\(networkTimeoutUs)",
                 "-i", url.absoluteString,
             ]
         case .file(let url):
