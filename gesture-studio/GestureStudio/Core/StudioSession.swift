@@ -92,8 +92,15 @@ public struct StudioSession {
             if let d = windows.draft {
                 ids.insert(d.trackID)
             }
+            if let partner = windows.pairPartner {
+                ids.insert(partner)
+            }
             return ids
         }()
+        // A one-hand string that turned into a two-hand box is dropped.
+        if let d = strings.draft, windowBusyTrackIDs.contains(d.trackID) {
+            strings.cancelDraft()
+        }
 
         let stringTracks = frame.tracks.map { track -> HandTrack in
             var t = track
