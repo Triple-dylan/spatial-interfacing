@@ -32,6 +32,10 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Spatial Interface needs the camera to track your hands for strings and X-ray windows.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Spatial Interface listens while you hold Right Option, so you can dictate and give voice commands.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Spatial Interface turns what you say into text on this Mac for dictation and voice commands.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Spatial Interface connects to the HuskyLens 2 over its USB-C network link for hand tracking and video.</string>
 	<key>NSPrincipalClass</key>

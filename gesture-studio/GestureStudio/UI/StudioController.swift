@@ -27,6 +27,10 @@ public final class StudioController: ObservableObject {
     @Published public var calibrating = false
     @Published public var calibrationStep = 0
     @Published public var hasCalibration = false
+    /// Hold Right Option to dictate anywhere, or say a command.
+    public let dictation = DictationService()
+    /// The window is closed; the app keeps running in the menu bar with the camera off.
+    @Published public private(set) var windowHidden = false
     /// Set by the app to open the update check.
     public var onCheckForUpdates: (@MainActor () -> Void)?
     public var appVersion: String {
@@ -231,6 +235,8 @@ public final class StudioController: ObservableObject {
         startDisplayLoop()
         startPerfSampler()
         installModeHotkey()
+        dictation.onCommand = { [weak self] cmd in self?.run(cmd) }
+        dictation.install()
         bootstrapped = true
         await startCurrentInput()
     }
@@ -705,6 +711,34 @@ public final class StudioController: ObservableObject {
             if let f = savedWindowFrame { window.setFrame(f, display: true, animate: true) }
             savedWindowFrame = nil
         }
+    }
+
+    /// Something you said, like "control mode" or "switch to electric".
+    public func run(_ cmd: VoiceCommand) {
+        switch cmd {
+        case let .mode(m): setMode(m)
+        case .clearBoard: clearBoard()
+        case let .instrument(i): perform(.selectInstrument(i))
+        case .toggleXRay: perform(.toggleXRay)
+        case .throwToWall: performWall(.throwToWall)
+        case .bringBack: performWall(.bringBack)
+        case .calibrate: startCalibration()
+        }
+    }
+
+    /// The window was closed: stop the camera but keep running in the menu bar
+    /// (dictation and voice commands keep working).
+    public func pauseForHiddenWindow() {
+        guard bootstrapped, !windowHidden, !didShutdown else { return }
+        windowHidden = true
+        if cursorMode { setMode(.studio) }
+        stopCurrentInput()
+    }
+
+    public func resumeForShownWindow() {
+        guard windowHidden, !didShutdown else { return }
+        windowHidden = false
+        Task { await startCurrentInput() }
     }
 
     /// Point at four targets near the screen corners so the cursor matches your reach.
