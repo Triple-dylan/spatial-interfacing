@@ -28,8 +28,8 @@ public final class WindowMover {
 
     /// Asks macOS for permission the first time (shows its own dialog).
     public static func hasPermission(prompt: Bool) -> Bool {
-        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-        return AXIsProcessTrustedWithOptions([key: prompt] as CFDictionary)
+        // Same text as kAXTrustedCheckOptionPrompt (that global isn't concurrency-safe in Swift 6).
+        return AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": prompt] as CFDictionary)
     }
 
     private static func screens() -> [(cocoa: WallGeometry.Rect, visible: WallGeometry.Rect)] {
