@@ -21,6 +21,9 @@ public final class StudioController: ObservableObject {
     @Published public var hintVisible = true
     @Published public var liveNote = ""
     @Published public var scaleName: ScaleName = .pentatonic
+    /// What the strings sound like; remembered between launches.
+    @Published public private(set) var instrument: Instrument =
+        Instrument(rawValue: UserDefaults.standard.string(forKey: "instrument") ?? "") ?? .default
     @Published public var tracks: [HandTrack] = []
     @Published public var strings: [HarpString] = []
     @Published public var trashHot = false
@@ -54,7 +57,9 @@ public final class StudioController: ObservableObject {
     public let huskyHands = HuskyLensHandSource()
     public let videoSource = FFmpegRTSPVideoSource()
     public let pixelStore = SampleBufferStore()
-    public let pluckEngine = PluckEngine()
+    public let pluckEngine = PluckEngine(
+        instrument: Instrument(rawValue: UserDefaults.standard.string(forKey: "instrument") ?? "") ?? .default
+    )
     public let xrayPipeline = BodyXRayPipeline()
     private let xrayCompositor = XRayCompositor.bundled()
     private let xraySmoother = LandmarkSmoother()
@@ -131,6 +136,7 @@ public final class StudioController: ObservableObject {
         }
         refreshDevices()
         cameraAccess = CameraPermission.currentAccess()
+        session.instrument = instrument
     }
 
     /// Retry FaceTime permission after the user flips System Settings.
@@ -496,6 +502,7 @@ public final class StudioController: ObservableObject {
                 if case let .pluck(_, freq, _, _, velocity) = event {
                     pluckEngine.pluck(frequency: freq, velocity: velocity, detectedAt: now)
                 }
+                if case let .instrumentChanged(i) = event { applyInstrument(i) }
             }
         } else {
             if let peek = mailbox.peek() {
@@ -574,8 +581,17 @@ public final class StudioController: ObservableObject {
     }
 
     private func apply(_ events: [GestureEvent]) {
-        for event in events { StudioLogger.shared.logGesture(event) }
+        for event in events {
+            StudioLogger.shared.logGesture(event)
+            if case let .instrumentChanged(i) = event { applyInstrument(i) }
+        }
         applySessionState()
+    }
+
+    private func applyInstrument(_ i: Instrument) {
+        pluckEngine.setInstrument(i)
+        instrument = i
+        UserDefaults.standard.set(i.rawValue, forKey: "instrument")
     }
 
     private func applySessionState() {

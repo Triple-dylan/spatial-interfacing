@@ -6,9 +6,13 @@ struct BoardControlsView: View {
     @EnvironmentObject private var controller: StudioController
 
     var body: some View {
+        GeometryReader { geo in
         ZStack(alignment: .topLeading) {
             ForEach(BoardLayout.buttons()) { target in
                 button(target)
+            }
+            ForEach(BoardLayout.instrumentButtons(viewWidth: Double(geo.size.width))) { target in
+                soundButton(target)
             }
             if controller.xrayOpen {
                 handle(BoardTarget(id: "xray.close", rect: controller.xrayCloseHandle, action: .closeXRay))
@@ -22,6 +26,32 @@ struct BoardControlsView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+
+    /// One choice of the Acoustic / Electric / Harp picker.
+    private func soundButton(_ target: BoardTarget) -> some View {
+        guard case let .selectInstrument(inst) = target.action else { return AnyView(EmptyView()) }
+        let selected = controller.instrument == inst
+        let progress = controller.dwellProgress[target.id] ?? 0
+        let accent = Color(red: 0.75, green: 0.55, blue: 1.0)
+        return AnyView(Button {
+            controller.perform(target.action)
+        } label: {
+            ZStack(alignment: .leading) {
+                Capsule().fill(selected ? accent.opacity(0.4) : Color.black.opacity(0.55))
+                Capsule().fill(accent.opacity(0.45)).frame(width: target.rect.w * progress)
+                Capsule().stroke(accent.opacity(selected || progress > 0 ? 1 : 0.5), lineWidth: selected ? 2 : 1)
+                Text(inst.title)
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+            }
+            .frame(width: target.rect.w, height: target.rect.h)
+        }
+        .buttonStyle(.plain)
+        .position(x: target.rect.center.x, y: target.rect.center.y)
+        .help("Sound: \(inst.title)"))
     }
 
     private func isSelected(_ target: BoardTarget) -> Bool {
