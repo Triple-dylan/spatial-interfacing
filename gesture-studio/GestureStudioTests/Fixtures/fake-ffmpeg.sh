@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test-only fake ffmpeg for Gesture Studio.
+# Test-only fake ffmpeg for Spatial Interface.
 # Streams FAKE_FFMPEG_FRAMES BGRA 1280x720 frames, optionally spews stderr, then hangs.
 # Ignores SIGTERM when FAKE_FFMPEG_IGNORE_TERM=1 so SIGKILL fallback can be proven.
 # Hang paths use `exec` or a busy-loop so no orphaned `sleep` children outlive this PID.

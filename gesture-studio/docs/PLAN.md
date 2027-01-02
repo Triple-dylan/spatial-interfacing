@@ -1,4 +1,4 @@
-# Gesture Studio — Implementation Plan
+# Spatial Interface — Implementation Plan
 
 Signed Bob the Buidler. Native macOS 15+ / Apple Silicon. Leave `huskylens-hud-harp/` alone.
 

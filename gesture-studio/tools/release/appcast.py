@@ -20,9 +20,9 @@ short = f"1.0.{build}"
 xml = f"""<?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
   <channel>
-    <title>Gesture Studio</title>
+    <title>Spatial Interface</title>
     <item>
-      <title>Gesture Studio {short}</title>
+      <title>Spatial Interface {short}</title>
       <pubDate>{email.utils.formatdate(usegmt=True)}</pubDate>
       <sparkle:version>{build}</sparkle:version>
       <sparkle:shortVersionString>{short}</sparkle:shortVersionString>
