@@ -101,14 +101,14 @@ final class XRayRigTests: XCTestCase {
         XCTAssertFalse(placed.contains { $0.sprite.hasPrefix("forearm") }, "no guessing further than the shoulder")
     }
 
-    func testAHandGetsAPalmAndFourteenFingerBones() throws {
+    func testAHandGetsAPalmAndAllFifteenFingerBones() throws {
         let atlas = try Self.atlas()
         let hand = HandFixtures.openHand(at: Vec2(600, 400))
         let placed = SkeletonRig.place(BodyLandmarks(hands: [hand.joints], handPresence: [1]), atlas: atlas,
                                        viewSize: Vec2(1280, 800), previewMirrored: true)
         XCTAssertEqual(placed.filter { $0.sprite == "palm" }.count, 1)
         let fingers = placed.filter { ["thumb", "index", "middle", "ring", "little"].contains(where: $0.sprite.hasPrefix) }
-        XCTAssertEqual(fingers.count, 14)
+        XCTAssertEqual(fingers.count, 15, "thumb metacarpal plus 14 finger bones")
         // Each finger bone starts on its joint.
         let indexP = try XCTUnwrap(placed.first { $0.sprite == "index_p" })
         let start = indexP.transform.apply(try XCTUnwrap(atlas.sprites["index_p"]!.anchor("index_mcp")))
