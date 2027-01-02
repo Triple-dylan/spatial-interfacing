@@ -208,6 +208,11 @@ struct SettingsPanel: View {
             }
 
             Divider()
+            Text("Voice").font(.headline)
+            Toggle("Hold Right Option to dictate or give a command", isOn: Binding(get: { controller.dictation.enabled }, set: { controller.dictation.enabled = $0 }))
+            Toggle("Open at login", isOn: Binding(get: { LoginItem.isOn }, set: { LoginItem.set($0) }))
+
+            Divider()
             Toggle("Show hand points", isOn: $controller.showDebugJoints)
             Toggle("Show performance", isOn: $controller.showPerf)
 
@@ -264,6 +269,12 @@ struct HelpOverlay: View {
                 HStack(alignment: .top, spacing: 24) {
                     section("Studio", color: Theme.studio, rows: studio)
                     section("Control", color: Theme.control, rows: control)
+                }
+                HStack(spacing: 8) {
+                    Image(systemName: "mic.fill").font(.system(size: 13)).foregroundStyle(.red)
+                    Text("Hold Right Option anywhere and speak; let go to type it. Say \"new line\", \"delete that\", or a command like \"control mode\" or \"switch to electric\".")
+                        .font(.system(size: 12.5))
+                        .opacity(0.85)
                 }
                 HStack(spacing: 8) {
                     Text("✌︎").font(.system(size: 16))

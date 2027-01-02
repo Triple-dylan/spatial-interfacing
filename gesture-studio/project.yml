@@ -53,7 +53,7 @@ targets:
       properties:
         com.apple.security.app-sandbox: false
         com.apple.security.device.camera: true
-        com.apple.security.device.audio-input: false
+        com.apple.security.device.audio-input: true
         # Lets the app load the Sparkle update framework when it isn't signed by an Apple developer team.
         com.apple.security.cs.disable-library-validation: true
   GestureStudioTests:
