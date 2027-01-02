@@ -39,17 +39,17 @@ public struct Voicing: Sendable {
     /// Steel-string acoustic: bright pick near the bridge, rings 2–4 s.
     public static let acoustic = Voicing(
         decay: { f in Geometry.clamp(4.8 - 0.0055 * f, 1.4, 4.2) },
-        damping: { v in 0.42 - 0.2 * v },
-        excitationSmooth: { v in 0.6 - 0.55 * v },
+        damping: { v in 0.5 - 0.1 * v },
+        excitationSmooth: { v in 0.82 - 0.3 * v },
         pluckPosition: 1.0 / 8.0,
         twinCents: 1.2, twinLevel: 0.22,
-        pickupPosition: nil, pickNoise: 0.08, attackMs: 0.8
+        pickupPosition: nil, pickNoise: 0.05, attackMs: 0.8
     )
 
     /// Electric: long sustain, picked up near the neck, then driven through the amp.
     public static let electric = Voicing(
         decay: { f in Geometry.clamp(7.5 - 0.004 * f, 3.5, 7.0) },
-        damping: { v in 0.4 - 0.15 * v },
+        damping: { v in 0.45 - 0.12 * v },
         excitationSmooth: { v in 0.55 - 0.5 * v },
         pluckPosition: 1.0 / 6.0,
         twinCents: 0.8, twinLevel: 0.1,
@@ -115,32 +115,36 @@ struct ToneStage {
         case .acousticGuitar:
             // Air, top-plate and back resonances of a dreadnought body.
             modes = [
-                (Biquad(.bandpass, frequency: 100, q: 9, sampleRate: sr), 1.1),
-                (Biquad(.bandpass, frequency: 204, q: 11, sampleRate: sr), 0.9),
-                (Biquad(.bandpass, frequency: 390, q: 8, sampleRate: sr), 0.55),
+                (Biquad(.bandpass, frequency: 100, q: 9, sampleRate: sr), 2.2),
+                (Biquad(.bandpass, frequency: 204, q: 11, sampleRate: sr), 1.65),
+                (Biquad(.bandpass, frequency: 390, q: 8, sampleRate: sr), 0.9),
                 (Biquad(.bandpass, frequency: 1100, q: 2.5, sampleRate: sr), 0.25),
             ]
             dry = 0.75
             post = [
-                Biquad(.peaking(db: 3), frequency: 2800, q: 1.0, sampleRate: sr),
-                Biquad(.lowpass, frequency: 8500, q: 0.707, sampleRate: sr),
+                // Warm low end, a little less boxiness, some sparkle, top rolled off.
+                Biquad(.peaking(db: 9), frequency: 120, q: 0.8, sampleRate: sr),
+                Biquad(.peaking(db: -2), frequency: 700, q: 1.0, sampleRate: sr),
+                Biquad(.peaking(db: 2), frequency: 2800, q: 1.0, sampleRate: sr),
+                Biquad(.lowpass, frequency: 5000, q: 0.707, sampleRate: sr),
                 Biquad(.highpass, frequency: 60, q: 0.707, sampleRate: sr),
             ]
-            outGain = 0.95
+            outGain = 0.6
         case .electricGuitar:
             pre = [
-                Biquad(.highpass, frequency: 90, q: 0.707, sampleRate: sr),
+                Biquad(.highpass, frequency: 80, q: 0.707, sampleRate: sr),
                 // Pickup coil resonance.
                 Biquad(.lowpass, frequency: 3400, q: 2.2, sampleRate: sr),
             ]
             drive = 3.2
             post = [
                 // Speaker cabinet.
-                Biquad(.peaking(db: 2.5), frequency: 1200, q: 0.9, sampleRate: sr),
+                Biquad(.peaking(db: 4), frequency: 160, q: 0.8, sampleRate: sr),
+                Biquad(.peaking(db: 2), frequency: 1200, q: 0.9, sampleRate: sr),
                 Biquad(.lowpass, frequency: 4800, q: 0.707, sampleRate: sr),
-                Biquad(.highpass, frequency: 75, q: 0.707, sampleRate: sr),
+                Biquad(.highpass, frequency: 70, q: 0.707, sampleRate: sr),
             ]
-            outGain = 0.5
+            outGain = 0.25
         }
     }
 
