@@ -23,7 +23,7 @@
 	<key>SUFeedURL</key>
 	<string>https://github.com/Triple-dylan/spatial-interfacing/releases/download/latest/appcast.xml</string>
 	<key>SUPublicEDKey</key>
-	<string>GsOw2beyR1ctScDq6WadfX/MtlNOvE64hWsHrOzyLKc=</string>
+	<string>nPhm2tf+V36FeULiaLJLMi4mqSF8FzU/HEeAUGbkq4g=</string>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUScheduledCheckInterval</key>
