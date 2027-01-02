@@ -14,7 +14,11 @@ settings:
     CODE_SIGN_STYLE: Automatic
     ENABLE_HARDENED_RUNTIME: YES
     SWIFT_STRICT_CONCURRENCY: complete
-packages: {}
+packages:
+  # One-click app updates.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    from: "2.11.0"
 targets:
   GestureStudio:
     type: application
@@ -30,7 +34,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.dylandahl.gesturestudio
-        PRODUCT_NAME: Gesture Studio
+        PRODUCT_NAME: Spatial Interface
         PRODUCT_MODULE_NAME: GestureStudio
         INFOPLIST_FILE: GestureStudio/Info.plist
         GENERATE_INFOPLIST_FILE: false
@@ -38,12 +42,20 @@ targets:
         COMBINE_HIDPI_IMAGES: YES
         ENABLE_PREVIEWS: YES
         ENABLE_TESTABILITY: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Set by the release build (GitHub run number) so updates can tell which build is newer.
+        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "1.0"
+    dependencies:
+      - package: Sparkle
     entitlements:
       path: GestureStudio/GestureStudio.entitlements
       properties:
         com.apple.security.app-sandbox: false
         com.apple.security.device.camera: true
         com.apple.security.device.audio-input: false
+        # Lets the app load the Sparkle update framework when it isn't signed by an Apple developer team.
+        com.apple.security.cs.disable-library-validation: true
   GestureStudioTests:
     type: bundle.unit-test
     platform: macOS
@@ -60,7 +72,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.dylandahl.gesturestudio.tests
         GENERATE_INFOPLIST_FILE: true
-        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Gesture Studio.app/Contents/MacOS/Gesture Studio"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Spatial Interface.app/Contents/MacOS/Spatial Interface"
         BUNDLE_LOADER: "$(TEST_HOST)"
 schemes:
   GestureStudio:

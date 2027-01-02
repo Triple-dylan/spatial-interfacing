@@ -15,15 +15,25 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
+	<key>SUFeedURL</key>
+	<string>https://github.com/Triple-dylan/spatial-interfacing/releases/download/latest/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>GsOw2beyR1ctScDq6WadfX/MtlNOvE64hWsHrOzyLKc=</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUScheduledCheckInterval</key>
+	<integer>3600</integer>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Gesture Studio needs the camera to track your hands for strings and X-ray windows.</string>
+	<string>Spatial Interface needs the camera to track your hands for strings and X-ray windows.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Gesture Studio connects to the HuskyLens 2 over its USB-C network link for hand tracking and video.</string>
+	<string>Spatial Interface connects to the HuskyLens 2 over its USB-C network link for hand tracking and video.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSHighResolutionCapable</key>

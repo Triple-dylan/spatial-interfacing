@@ -3,7 +3,7 @@ import ApplicationServices
 import Foundation
 
 /// Moves another app's window (say, a browser playing YouTube) onto the projector
-/// and back, using the macOS Accessibility API. Needs Gesture Studio to be allowed
+/// and back, using the macOS Accessibility API. Needs Spatial Interface to be allowed
 /// under System Settings › Privacy & Security › Accessibility.
 /// A window picked up by a fist.
 public struct GrabbedWindow {
@@ -49,7 +49,7 @@ public final class WindowMover {
         }
     }
 
-    /// The app you were using before Gesture Studio.
+    /// The app you were using before Spatial Interface.
     private func targetApp() -> NSRunningApplication? {
         let me = ProcessInfo.processInfo.processIdentifier
         if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != me { return front }
@@ -115,7 +115,7 @@ public final class WindowMover {
         return GrabbedWindow(window: window, pid: pid, name: app?.localizedName ?? "Window", icon: app?.icon, frame: f)
     }
 
-    /// The window you were using before Gesture Studio.
+    /// The window you were using before Spatial Interface.
     public func frontWindow() -> GrabbedWindow? {
         guard let app = targetApp(), let w = Self.window(of: app.processIdentifier) else { return nil }
         return Self.grabbed(w, pid: app.processIdentifier)
@@ -171,7 +171,7 @@ public final class WindowMover {
             return "Connect a projector or second screen to throw windows onto the wall"
         }
         guard Self.hasPermission(prompt: true) else {
-            return "Allow Gesture Studio under System Settings › Privacy & Security › Accessibility, then try again"
+            return "Allow Spatial Interface under System Settings › Privacy & Security › Accessibility, then try again"
         }
         guard let app = targetApp(), let window = Self.window(of: app.processIdentifier) else {
             return "Click the window you want to throw (like YouTube), then try again"
@@ -190,7 +190,7 @@ public final class WindowMover {
     /// Brings the thrown window back to where it was on your main screen.
     public func bringBack() -> String {
         guard Self.hasPermission(prompt: true) else {
-            return "Allow Gesture Studio under System Settings › Privacy & Security › Accessibility, then try again"
+            return "Allow Spatial Interface under System Settings › Privacy & Security › Accessibility, then try again"
         }
         let screens = Self.screens()
         let primaryHeight = screens.first?.cocoa.h ?? 0
