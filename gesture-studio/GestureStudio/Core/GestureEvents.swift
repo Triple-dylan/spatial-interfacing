@@ -19,6 +19,7 @@ public enum GestureEvent: Equatable, Sendable {
     case wall(WallGesture)
     case mouse(GestureCursor.Mouse)
     case cursorMode(Bool)
+    case grabWindow(GrabEvent)
 }
 
 public enum TipKind: String, Sendable, Equatable {
@@ -69,6 +70,7 @@ public struct GestureEventCollector {
         case let .wall(g): return "wall:\(g.rawValue)"
         case let .mouse(m): return "mouse:\(m)"
         case let .cursorMode(on): return "cursorMode:\(on)"
+        case let .grabWindow(g): return "grabWindow:\(g)"
         }
     }
 }

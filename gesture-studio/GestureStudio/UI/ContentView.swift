@@ -185,7 +185,7 @@ struct ContentView: View {
                     .font(.system(size: 11, weight: .medium))
                     .multilineTextAlignment(.center)
             }
-            Text("Point to move · quick pinch to click · hold pinch to drag · fist + swipe up throws the window to the wall")
+            Text("Point to move · quick pinch to click · hold pinch to drag · fist on a window grabs it, flick to throw it onto the wall · open palm pushed at the camera brings it back")
                 .font(.system(size: 10))
                 .multilineTextAlignment(.center)
                 .opacity(0.85)
@@ -196,7 +196,7 @@ struct ContentView: View {
     }
 
     private var hintPill: some View {
-        Text(controller.xrayOpen ? "X-ray: pinch inside the window to move it · pinch a corner to resize · hold a fingertip on ✕ to close" : "Pinch, stretch and let go to make a string · strum with open fingers · fist and swipe up to throw a window to the wall, down to bring it back")
+        Text(controller.xrayOpen ? "X-ray: pinch inside the window to move it · pinch a corner to resize · hold a fingertip on ✕ to close" : "Pinch, stretch and let go to make a string · strum with open fingers · make a fist to grab a window and flick it onto the wall · push an open palm at the camera to bring it back")
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(.white.opacity(0.92))
             .padding(.horizontal, 14)

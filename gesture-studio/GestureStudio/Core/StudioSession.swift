@@ -12,8 +12,10 @@ public struct StudioSession {
     public var xray = XRayWindow()
     /// What the strings sound like.
     public var instrument: Instrument = .default
-    /// Fist-and-swipe to throw a window onto the projector.
-    public var wallThrow = FistThrowDetector()
+    /// Fist to grab a window, flick to throw it onto the projector, palm push to pull it back.
+    public var grab = GrabThrowTracker()
+    /// Which way the projector screen lies from the main screen (picture directions).
+    public var wallDirection = Vec2.zero
     /// Hand drives the Mac's cursor instead of the strings.
     public var cursorMode = false
     public var cursor = GestureCursor()
@@ -87,9 +89,10 @@ public struct StudioSession {
 
         if cursorMode {
             // Point to move the Mac's cursor, pinch to click; a fist still throws windows.
-            let (wall, fists) = wallThrow.update(tracks: frame.tracks, nowMs: nowMs, viewSize: viewSize)
-            events.append(contentsOf: wall.map { GestureEvent.wall($0) })
-            events.append(contentsOf: cursor.update(tracks: frame.tracks, nowMs: nowMs, viewSize: viewSize, skip: fists).map { GestureEvent.mouse($0) })
+            events.append(contentsOf: grab.update(tracks: frame.tracks, nowMs: nowMs, viewSize: viewSize, wallDirection: wallDirection)
+                .map { GestureEvent.grabWindow($0) })
+            events.append(contentsOf: cursor.update(tracks: frame.tracks, nowMs: nowMs, viewSize: viewSize, skip: grab.busyIDs)
+                .map { GestureEvent.mouse($0) })
             return events
         }
 
@@ -104,9 +107,10 @@ public struct StudioSession {
 
         // Pinches on the X-ray window move or resize it instead of making strings.
         let windowHands = xray.update(tracks: frame.tracks, viewSize: viewSize)
-        // A closed fist is for throwing windows, never for strings.
-        let (wall, fists) = wallThrow.update(tracks: frame.tracks, nowMs: nowMs, viewSize: viewSize)
-        events.append(contentsOf: wall.map { GestureEvent.wall($0) })
+        // A closed fist is for grabbing windows, never for strings.
+        events.append(contentsOf: grab.update(tracks: frame.tracks, nowMs: nowMs, viewSize: viewSize, wallDirection: wallDirection)
+            .map { GestureEvent.grabWindow($0) })
+        let fists = grab.busyIDs
         if let d = strings.draft, fists.contains(d.trackID) { strings.cancelDraft() }
         let skip = windowHands.union(fists)
         let stringTracks = skip.isEmpty ? frame.tracks : frame.tracks.filter { !skip.contains($0.id) }
