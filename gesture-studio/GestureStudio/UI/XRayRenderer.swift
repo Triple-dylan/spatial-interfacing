@@ -92,61 +92,85 @@ public final class XRayRenderer {
         return context.createCGImage(Self.scanner(image, bounds: bounds), from: bounds)
     }
 
+    /// Sobel edge strength on a perceptual gray image, with faint texture cut off.
+    nonisolated(unsafe) private static let edgeKernel: CIKernel? = CIKernel(source: """
+    kernel vec4 scannerEdges(sampler p, float gain, float lo, float span) {
+        vec2 d = destCoord();
+        float a = sample(p, samplerTransform(p, d + vec2(-1.0, -1.0))).g;
+        float b = sample(p, samplerTransform(p, d + vec2( 0.0, -1.0))).g;
+        float c = sample(p, samplerTransform(p, d + vec2( 1.0, -1.0))).g;
+        float l = sample(p, samplerTransform(p, d + vec2(-1.0,  0.0))).g;
+        float r = sample(p, samplerTransform(p, d + vec2( 1.0,  0.0))).g;
+        float f = sample(p, samplerTransform(p, d + vec2(-1.0,  1.0))).g;
+        float g = sample(p, samplerTransform(p, d + vec2( 0.0,  1.0))).g;
+        float h = sample(p, samplerTransform(p, d + vec2( 1.0,  1.0))).g;
+        float gx = (c + 2.0 * r + h) - (a + 2.0 * l + f);
+        float gy = (f + 2.0 * g + h) - (a + 2.0 * b + c);
+        float e = sqrt(gx * gx + gy * gy) * gain;
+        e = pow(clamp((e - lo) / span, 0.0, 1.0), 1.1);
+        return vec4(e, e, e, 1.0);
+    }
+    """)
+
     /// The scanner filter chain. `image` must already sit at the origin of `bounds`.
+    /// Works in perceptual (gamma) values and converts back to linear at the end,
+    /// so the numbers match how the look was tuned on real frames.
     nonisolated public static func scanner(_ image: CIImage, bounds: CGRect) -> CIImage {
-        // Soften camera noise first so only real outlines light up.
-        let sigma = max(1.5, Double(bounds.width) / 450)
+        let w = Double(bounds.width)
+        // Gray, in perceptual values, softened so camera noise doesn't light up.
         let gray = CIFilter.colorControls()
-        gray.inputImage = image.clampedToExtent().applyingGaussianBlur(sigma: sigma).cropped(to: bounds)
+        gray.inputImage = image
         gray.saturation = 0
-        gray.contrast = 1.05
-        guard let grayImage = gray.outputImage else { return image }
+        guard let linearGray = gray.outputImage else { return image }
+        let perceptual = linearGray.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1.0 / 2.2])
+        let p = perceptual.clampedToExtent()
+            .applyingGaussianBlur(sigma: max(1.5, w / 450))
+            .cropped(to: bounds)
 
-        // Outline strength (gradient magnitude).
-        let edges = CIFilter.edges()
-        edges.inputImage = grayImage
-        edges.intensity = 3.2
-        guard let rawEdges = edges.outputImage else { return image }
-        // Drop faint texture, keep real outlines crisp.
-        let curve = CIFilter.toneCurve()
-        curve.inputImage = rawEdges
-        curve.point0 = CGPoint(x: 0, y: 0)
-        curve.point1 = CGPoint(x: 0.1, y: 0)
-        curve.point2 = CGPoint(x: 0.28, y: 0.35)
-        curve.point3 = CGPoint(x: 0.5, y: 0.85)
-        curve.point4 = CGPoint(x: 1, y: 1)
-        guard let strong = curve.outputImage else { return image }
-        // Edges → cyan (using brightness of the edge image as the strength).
-        let cyan = CIFilter.colorMatrix()
-        cyan.inputImage = strong
-        cyan.rVector = CIVector(x: 0.08, y: 0.08, z: 0.08, w: 0)
-        cyan.gVector = CIVector(x: 0.3, y: 0.3, z: 0.3, w: 0)
-        cyan.bVector = CIVector(x: 0.32, y: 0.32, z: 0.32, w: 0)
-        cyan.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
-        cyan.biasVector = CIVector(x: 0, y: 0, z: 0, w: 1)
-        guard let glowing = cyan.outputImage?.cropped(to: bounds) else { return image }
-        let bloom = glowing.clampedToExtent().applyingGaussianBlur(sigma: max(4, sigma * 2.5)).cropped(to: bounds)
+        // Glowing outlines.
+        var edgeStrength: CIImage?
+        if let kernel = edgeKernel {
+            edgeStrength = kernel.apply(
+                extent: bounds,
+                roiCallback: { _, rect in rect.insetBy(dx: -1, dy: -1) },
+                arguments: [p.clampedToExtent(), 2.2, 0.11, 0.45]
+            )
+        }
+        if edgeStrength == nil {
+            let edges = CIFilter.edges()
+            edges.inputImage = p
+            edges.intensity = 4
+            edgeStrength = edges.outputImage
+        }
+        guard let e = edgeStrength?.cropped(to: bounds) else { return image }
+        let glowing = e.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: 0.25 * 0.9, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: 0.95 * 0.9, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: 1.0 * 0.9, w: 0),
+            "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+        ])
+        let bloom = glowing.clampedToExtent()
+            .applyingGaussianBlur(sigma: max(4, w / 120))
+            .cropped(to: bounds)
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 0.78, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: 0.78, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: 0.78, w: 0),
+            ])
 
-        // Base: the picture as a faint, dark cyan hologram.
-        let dim = CIFilter.colorMatrix()
-        dim.inputImage = grayImage
-        dim.rVector = CIVector(x: 0.09, y: 0, z: 0, w: 0)
-        dim.gVector = CIVector(x: 0, y: 0.3, z: 0, w: 0)
-        dim.bVector = CIVector(x: 0, y: 0, z: 0.38, w: 0)
-        dim.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
-        dim.biasVector = CIVector(x: 0, y: 0.005, z: 0.012, w: 1)
-        guard let base = dim.outputImage else { return image }
+        // The picture itself, as a faint dark-cyan hologram.
+        let base = p.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1.3])
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 0.08, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: 0.26, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: 0.33, w: 0),
+            ])
 
-        var out = add(glowing, onto: base)
-        out = add(bloom.applyingFilter("CIColorMatrix", parameters: [
-            "inputRVector": CIVector(x: 0.75, y: 0, z: 0, w: 0),
-            "inputGVector": CIVector(x: 0, y: 0.75, z: 0, w: 0),
-            "inputBVector": CIVector(x: 0, y: 0, z: 0.75, w: 0),
-        ]), onto: out)
+        var out = add(bloom, onto: add(glowing, onto: base))
 
         // Fine horizontal scan lines.
         let stripes = CIFilter.stripesGenerator()
-        stripes.color0 = CIColor(red: 0, green: 0, blue: 0, alpha: 0.14)
+        stripes.color0 = CIColor(red: 0, green: 0, blue: 0, alpha: 0.12)
         stripes.color1 = CIColor(red: 0, green: 0, blue: 0, alpha: 0)
         stripes.width = 1.5
         stripes.sharpness = 1
@@ -161,7 +185,9 @@ public final class XRayRenderer {
         vignette.inputImage = out
         vignette.intensity = 0.8
         vignette.radius = 1.5
-        return (vignette.outputImage ?? out).cropped(to: bounds)
+        let finished = (vignette.outputImage ?? out).cropped(to: bounds)
+        // Back to linear light for display.
+        return finished.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 2.2]).cropped(to: bounds)
     }
 
     nonisolated private static func add(_ top: CIImage, onto bottom: CIImage) -> CIImage {
