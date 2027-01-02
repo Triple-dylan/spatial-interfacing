@@ -61,3 +61,14 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+BodyParts3D
+  https://dbarchive.biosciencedbc.jp/en/bodyparts3d/
+  BodyParts3D, (c) The Database Center for Life Science, licensed under
+  CC Attribution 4.0 International (https://creativecommons.org/licenses/by/4.0/).
+  Mitsuhashi N, et al. "BodyParts3D: 3D structure database for anatomical
+  concepts." Nucleic Acids Research 37 (2009). https://doi.org/10.1093/nar/gkn613
+  Used for: the bone pictures in GestureStudio/Resources/XRay. We rendered the
+  skeleton models into X-ray style images (changed: rendered to 2D, tone
+  mapped, grouped by body part). The mesh data was read from the packed copy in
+  https://github.com/ashemag/human-atlas (code MIT).

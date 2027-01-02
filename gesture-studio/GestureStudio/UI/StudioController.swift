@@ -38,6 +38,14 @@ public final class StudioController: ObservableObject {
     private var handFrameTimes: [CFTimeInterval] = []
     /// 0...1 fingertip-hold fill per button or delete handle.
     @Published public var dwellProgress: [String: Double] = [:]
+    /// X-ray window on screen, where it is, and its latest picture.
+    @Published public var xrayOpen = false
+    @Published public var xrayRect = CGRectLike(x: 0, y: 0, w: 0, h: 0)
+    @Published public var xrayCloseHandle = CGRectLike(x: 0, y: 0, w: 0, h: 0)
+    @Published public var xrayGrabbed = false
+    @Published public var xrayImage: CGImage?
+    /// Shown inside the window while no body is found.
+    @Published public var xrayHint = ""
     @Published public var fatalInputError: String?
     @Published public var singletonBlocked = false
 
@@ -47,6 +55,17 @@ public final class StudioController: ObservableObject {
     public let videoSource = FFmpegRTSPVideoSource()
     public let pixelStore = SampleBufferStore()
     public let pluckEngine = PluckEngine()
+    public let xrayPipeline = BodyXRayPipeline()
+    private let xrayCompositor = XRayCompositor.bundled()
+    private let xraySmoother = LandmarkSmoother()
+    nonisolated private let xrayActive = AtomicBool()
+    nonisolated private let xrayRenderBusy = AtomicBool()
+    private let xrayRenderQueue = DispatchQueue(label: "com.dylandahl.gesturestudio.xray-render", qos: .userInitiated)
+    private var xraySeenSeq: UInt64 = 0
+    private var lastXRayRender: TimeInterval = 0
+    private var xrayBodySeenAt: TimeInterval = 0
+    private var xrayOpenedAt: TimeInterval = 0
+    private var xrayLastSmoothed: (points: [String: Vec2], presence: [String: Double]) = ([:], [:])
     private var visionSeq: UInt64 = 0
     private var huskySeq: UInt64 = 0
     private var visionHandsAt: TimeInterval = 0
@@ -488,6 +507,8 @@ public final class StudioController: ObservableObject {
         }
         stringsWereMoving = stringsMoving
 
+        updateXRay(now: now)
+
         handFrameTimes.removeAll { now - $0 > 1.0 }
         if handFrameTimes.count != trackingFPS { trackingFPS = handFrameTimes.count }
 
@@ -564,9 +585,97 @@ public final class StudioController: ObservableObject {
         draftString = session.strings.draft
         liveNote = session.strings.liveNote
         hintVisible = session.strings.hintVisible
+        syncXRayWindow()
         tracks = session.handTracker.tracks
         if let peek = activeMailbox().peek() {
             tracks = peek.tracks
+        }
+    }
+
+    // MARK: - X-ray
+
+    private func syncXRayWindow() {
+        let w = session.xray
+        if w.isOpen != xrayOpen {
+            xrayOpen = w.isOpen
+            xrayActive.set(w.isOpen)
+            if w.isOpen {
+                xrayOpenedAt = CACurrentMediaTime()
+                xrayHint = ""
+            } else {
+                xrayImage = nil
+                xraySmoother.reset()
+                xrayPipeline.reset()
+                xrayLastSmoothed = ([:], [:])
+                xraySeenSeq = 0
+            }
+        }
+        if w.rect != xrayRect { xrayRect = w.rect }
+        if w.closeHandle != xrayCloseHandle { xrayCloseHandle = w.closeHandle }
+        let grabbed = w.grab != nil
+        if grabbed != xrayGrabbed { xrayGrabbed = grabbed }
+    }
+
+    /// Fit the bones to the newest face, body and hand points, and draw the window.
+    private func updateXRay(now: TimeInterval) {
+        guard session.xray.isOpen else { return }
+        guard let compositor = xrayCompositor else {
+            if xrayHint.isEmpty { xrayHint = "X-ray pictures are missing from this build." }
+            return
+        }
+        // About 30 pictures a second is plenty and keeps the fan quiet.
+        guard now - lastXRayRender >= 1.0 / 30.0 else { return }
+        let viewSize = session.viewSize
+        let snap = xrayPipeline.snapshot()
+        if let snap, snap.1 != xraySeenSeq {
+            xraySeenSeq = snap.1
+            xrayLastSmoothed = xraySmoother.update(snap.0.viewPoints(viewSize: viewSize, mirrored: mirrored), t: now)
+        }
+        let smoothed = xrayLastSmoothed
+        let hands = tracks.filter { $0.missingMs < 300 }
+        let body = BodyLandmarks(
+            points: smoothed.points,
+            presence: smoothed.presence,
+            hands: hands.map { $0.hand.joints },
+            handPresence: hands.map { max(0, 1 - $0.missingMs / 300) }
+        )
+        if !body.points.isEmpty || !body.hands.isEmpty { xrayBodySeenAt = now }
+        let hint: String
+        if snap == nil {
+            hint = now - xrayOpenedAt > 2 ? "Waiting for the camera…" : ""
+        } else if now - xrayBodySeenAt > 1.0 {
+            hint = "Step in front of the camera so I can see you"
+        } else {
+            hint = ""
+        }
+        if hint != xrayHint { xrayHint = hint }
+
+        let bones = SkeletonRig.place(body, atlas: compositor.atlas, viewSize: viewSize, previewMirrored: mirrored)
+        guard xrayRenderBusy.testAndSet() else { return }
+        lastXRayRender = now
+        let backing = Double(NSScreen.main?.backingScaleFactor ?? 2)
+        let box = session.xray.rect
+        let scale = min(backing, 1400 / max(1, box.h))
+        let input = XRayRenderInput(
+            camera: snap?.0.pixelBuffer,
+            videoSize: snap?.0.videoSize ?? viewSize,
+            personMask: snap?.0.personMask,
+            bones: bones,
+            box: box,
+            viewSize: viewSize,
+            mirrored: mirrored,
+            scale: scale,
+            time: now
+        )
+        let busy = xrayRenderBusy
+        xrayRenderQueue.async { [weak self] in
+            nonisolated(unsafe) let image = compositor.render(input)
+            let owner = self
+            DispatchQueue.main.async {
+                busy.clear()
+                guard let owner, owner.session.xray.isOpen else { return }
+                owner.xrayImage = image
+            }
         }
     }
 
@@ -665,6 +774,7 @@ extension StudioController: FrameSourceDelegate {
         orientation: CGImagePropertyOrientation
     ) {
         if source is AVCaptureFrameSource {
+            if xrayActive.isSet { xrayPipeline.submit(sampleBuffer, orientation: orientation) }
             pipeline.process(sampleBuffer: sampleBuffer, orientation: orientation)
             let t = CACurrentMediaTime()
             DispatchQueue.main.async {
@@ -692,6 +802,7 @@ extension StudioController: SampleBufferFrameDelegate {
         mirrored: Bool
     ) {
         _ = mirrored
+        if xrayActive.isSet { xrayPipeline.submit(sampleBuffer, orientation: .up) }
         guard visionOnVideo.isSet else { return }
         // Keep latency low: skip this frame if the last one is still being analysed.
         guard visionBusy.testAndSet() else { return }
