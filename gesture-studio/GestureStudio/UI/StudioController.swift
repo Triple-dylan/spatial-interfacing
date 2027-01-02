@@ -30,6 +30,8 @@ public final class StudioController: ObservableObject {
     @Published public var perfText = ""
     /// X-ray picture for each window id (the draft window uses -1).
     @Published public var xrayImages: [Int: CGImage] = [:]
+    /// Changes with every new scanner picture; seeds the flicker.
+    public var videoFlickerTick: UInt64 { lastXRayFrame }
     @Published public var tool: BoardTool = .strings
     /// How the HuskyLens picture is turned; remembered between launches.
     @Published public private(set) var rotation: VideoRotation =

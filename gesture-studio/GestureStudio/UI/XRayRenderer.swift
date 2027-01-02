@@ -35,9 +35,10 @@ public final class LatestPixelBuffer: @unchecked Sendable {
     }
 }
 
-/// Turns the part of the camera image under an X-ray window into a dark
-/// radiograph: grayscale, inverted, pushed toward black, cold blue-white tint,
-/// film grain and a vignette. The glowing bones are drawn on top by the overlay.
+/// Turns the part of the camera image under an X-ray window into a sci-fi
+/// scanner view: the picture dimmed to a faint cyan hologram, every outline
+/// (skin, hands, face, objects) lit up as glowing cyan edges with bloom, and
+/// fine scan lines. Grid, sweep line and flicker are drawn by the overlay.
 @MainActor
 public final class XRayRenderer {
     private let context: CIContext
@@ -81,61 +82,125 @@ public final class XRayRenderer {
                 .translatedBy(x: -cropRect.width, y: 0))
         }
         let bounds = CGRect(origin: .zero, size: cropRect.size)
+        let output = Self.scanner(image, bounds: bounds)
+        return context.createCGImage(output, from: bounds)
+    }
 
+    /// Render the scanner look for any image (used by the app and by tests).
+    public func render(image: CIImage) -> CGImage? {
+        let bounds = image.extent
+        return context.createCGImage(Self.scanner(image, bounds: bounds), from: bounds)
+    }
+
+    /// Sobel edge strength on a perceptual gray image, with faint texture cut off.
+    nonisolated(unsafe) private static let edgeKernel: CIKernel? = CIKernel(source: """
+    vec3 px(sampler p, vec2 d) { return sample(p, samplerTransform(p, d)).rgb; }
+    kernel vec4 scannerEdges(sampler p, float gain, float lo, float span) {
+        vec2 d = destCoord();
+        vec3 a = px(p, d + vec2(-1.0, -1.0));
+        vec3 b = px(p, d + vec2( 0.0, -1.0));
+        vec3 c = px(p, d + vec2( 1.0, -1.0));
+        vec3 l = px(p, d + vec2(-1.0,  0.0));
+        vec3 r = px(p, d + vec2( 1.0,  0.0));
+        vec3 f = px(p, d + vec2(-1.0,  1.0));
+        vec3 g = px(p, d + vec2( 0.0,  1.0));
+        vec3 h = px(p, d + vec2( 1.0,  1.0));
+        vec3 gx = (c + 2.0 * r + h) - (a + 2.0 * l + f);
+        vec3 gy = (f + 2.0 * g + h) - (a + 2.0 * b + c);
+        vec3 m = sqrt(gx * gx + gy * gy);
+        vec3 w = vec3(0.299, 0.587, 0.114);
+        float lx = dot(gx, w);
+        float ly = dot(gy, w);
+        // Brightness outlines, or colour outlines (skin against a pale wall) if stronger.
+        float e = max(sqrt(lx * lx + ly * ly), 0.75 * max(max(m.r, m.g), m.b)) * gain;
+        e = pow(clamp((e - lo) / span, 0.0, 1.0), 1.1);
+        return vec4(e, e, e, 1.0);
+    }
+    """)
+
+    /// The scanner filter chain. `image` must already sit at the origin of `bounds`.
+    /// Works in perceptual (gamma) values and converts back to linear at the end,
+    /// so the numbers match how the look was tuned on real frames.
+    nonisolated public static func scanner(_ image: CIImage, bounds: CGRect) -> CIImage {
+        let w = Double(bounds.width)
+        // Colour, in perceptual values, softened so camera noise doesn't light up.
+        let pColor = image.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1.0 / 2.2])
+            .clampedToExtent()
+            .applyingGaussianBlur(sigma: max(1.5, w / 450))
+            .cropped(to: bounds)
         let gray = CIFilter.colorControls()
-        gray.inputImage = image
+        gray.inputImage = pColor
         gray.saturation = 0
-        gray.contrast = 1.1
-        guard let grayImage = gray.outputImage else { return nil }
+        guard let p = gray.outputImage else { return image }
 
-        // Radiograph: light areas (walls, skin) go dark, dark areas glow faintly.
-        let invert = CIFilter.colorInvert()
-        invert.inputImage = grayImage
-        guard let inverted = invert.outputImage else { return nil }
+        // Glowing outlines.
+        var edgeStrength: CIImage?
+        if let kernel = edgeKernel {
+            edgeStrength = kernel.apply(
+                extent: bounds,
+                roiCallback: { _, rect in rect.insetBy(dx: -1, dy: -1) },
+                arguments: [pColor.clampedToExtent(), 2.2, 0.11, 0.45]
+            )
+        }
+        if edgeStrength == nil {
+            let edges = CIFilter.edges()
+            edges.inputImage = p
+            edges.intensity = 4
+            edgeStrength = edges.outputImage
+        }
+        guard let e = edgeStrength?.cropped(to: bounds) else { return image }
+        let glowing = e.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: 0.25 * 0.9, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: 0.95 * 0.9, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: 1.0 * 0.9, w: 0),
+            "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+        ])
+        let bloom = glowing.clampedToExtent()
+            .applyingGaussianBlur(sigma: max(4, w / 120))
+            .cropped(to: bounds)
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 0.78, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: 0.78, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: 0.78, w: 0),
+            ])
 
-        // Push most of the picture toward black so the bones drawn on top stand out.
-        let curve = CIFilter.toneCurve()
-        curve.inputImage = inverted
-        curve.point0 = CGPoint(x: 0.0, y: 0.0)
-        curve.point1 = CGPoint(x: 0.35, y: 0.02)
-        curve.point2 = CGPoint(x: 0.6, y: 0.14)
-        curve.point3 = CGPoint(x: 0.85, y: 0.42)
-        curve.point4 = CGPoint(x: 1.0, y: 0.7)
-        guard let curved = curve.outputImage else { return nil }
+        // The picture itself, as a faint dark-cyan hologram.
+        let base = p.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1.3])
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 0.1, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: 0.34, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: 0.43, w: 0),
+            ])
 
-        // Cold blue-white film tint.
-        let tint = CIFilter.colorMatrix()
-        tint.inputImage = curved
-        tint.rVector = CIVector(x: 0.78, y: 0, z: 0, w: 0)
-        tint.gVector = CIVector(x: 0, y: 0.9, z: 0, w: 0)
-        tint.bVector = CIVector(x: 0, y: 0, z: 1.05, w: 0)
-        tint.biasVector = CIVector(x: 0.0, y: 0.008, z: 0.025, w: 0)
-        guard let tinted = tint.outputImage else { return nil }
+        var out = add(bloom, onto: add(glowing, onto: base))
 
-        // Fine film grain.
-        var grained = tinted
-        if let noise = CIFilter.randomGenerator().outputImage {
-            let faint = CIFilter.colorMatrix()
-            faint.inputImage = noise.cropped(to: bounds)
-            faint.rVector = CIVector(x: 0.05, y: 0, z: 0, w: 0)
-            faint.gVector = CIVector(x: 0.05, y: 0, z: 0, w: 0)
-            faint.bVector = CIVector(x: 0.06, y: 0, z: 0, w: 0)
-            faint.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
-            faint.biasVector = CIVector(x: -0.02, y: -0.02, z: -0.02, w: 1)
-            let add = CIFilter.additionCompositing()
-            add.inputImage = faint.outputImage
-            add.backgroundImage = tinted
-            grained = add.outputImage ?? tinted
+        // Fine horizontal scan lines.
+        let stripes = CIFilter.stripesGenerator()
+        stripes.color0 = CIColor(red: 0, green: 0, blue: 0, alpha: 0.12)
+        stripes.color1 = CIColor(red: 0, green: 0, blue: 0, alpha: 0)
+        stripes.width = 1.5
+        stripes.sharpness = 1
+        if let lines = stripes.outputImage?
+            .transformed(by: CGAffineTransform(rotationAngle: .pi / 2))
+            .cropped(to: bounds) {
+            out = lines.composited(over: out)
         }
 
-        // Darker toward the edges, like a lit film on a light box.
+        // Darker toward the edges.
         let vignette = CIFilter.vignette()
-        vignette.inputImage = grained
-        vignette.intensity = 0.9
-        vignette.radius = 1.4
-        let output = (vignette.outputImage ?? grained).cropped(to: bounds)
+        vignette.inputImage = out
+        vignette.intensity = 0.5
+        vignette.radius = 1.6
+        let finished = (vignette.outputImage ?? out).cropped(to: bounds)
+        // Back to linear light for display.
+        return finished.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 2.2]).cropped(to: bounds)
+    }
 
-        return context.createCGImage(output, from: bounds)
+    nonisolated private static func add(_ top: CIImage, onto bottom: CIImage) -> CIImage {
+        let add = CIFilter.additionCompositing()
+        add.inputImage = top
+        add.backgroundImage = bottom
+        return add.outputImage ?? bottom
     }
 
     /// Part of the video (normalized, top-left origin) under `windowRect`, clamped to the frame.
