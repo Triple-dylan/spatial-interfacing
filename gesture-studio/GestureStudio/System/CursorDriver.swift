@@ -15,6 +15,7 @@ public final class CursorDriver {
     private static var mainBounds: CGRect { CGDisplayBounds(CGMainDisplayID()) }
 
     public var position: CGPoint? { current }
+    public var isPressed: Bool { buttonDown }
 
     /// Glide toward `target` (0…1 across the main screen); call every display frame.
     public func glide(toward target: Vec2) {

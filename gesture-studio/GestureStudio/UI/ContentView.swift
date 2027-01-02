@@ -91,10 +91,15 @@ struct ContentView: View {
 
                 BoardControlsView()
 
+                ModeSwitchRing()
+                    .allowsHitTesting(false)
+
                 VStack {
+                    modeBadge
+                        .padding(.top, 70)
                     if controller.hintVisible {
                         hintPill
-                            .padding(.top, 76)
+                            .padding(.top, 6)
                     }
                     if !controller.wallNote.isEmpty {
                         Text(controller.wallNote)
@@ -168,16 +173,39 @@ struct ContentView: View {
         }
     }
 
-    /// The small always-on-top window while your hand drives the cursor.
+    /// Which mode you're in, always on screen.
+    private var modeBadge: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "hand.raised.fill")
+            Text("STUDIO MODE").font(.system(size: 12, weight: .heavy, design: .rounded)).tracking(1)
+            Text("your hand plays inside this window · hold a peace sign or press ⌃⌥M for Control mode")
+                .font(.system(size: 12, weight: .medium))
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(Color(red: 0.1, green: 0.55, blue: 0.75).opacity(0.85), in: Capsule())
+    }
+
+    /// The small always-on-top window in Control mode.
     private var cursorModeOverlay: some View {
-        VStack(spacing: 6) {
-            HStack {
-                Circle().fill(Color.green).frame(width: 8, height: 8)
-                Text("Hand cursor on")
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+        let orange = Color(red: 1.0, green: 0.55, blue: 0.15)
+        return VStack(spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "cursorarrow.rays")
+                Text("CONTROL MODE")
+                    .font(.system(size: 12, weight: .heavy, design: .rounded))
+                    .tracking(1)
                 Spacer()
-                Button("Stop") { controller.stopCursor() }
+                Button("Back to Studio") { controller.setMode(.studio) }
                     .controlSize(.small)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(orange.opacity(0.9), in: RoundedRectangle(cornerRadius: 8))
+            if controller.modeSwitchProgress > 0 {
+                ProgressView(value: controller.modeSwitchProgress) { Text("Switching to Studio…").font(.system(size: 10)) }
+                    .tint(orange)
             }
             Spacer()
             if !controller.wallNote.isEmpty {
@@ -185,18 +213,19 @@ struct ContentView: View {
                     .font(.system(size: 11, weight: .medium))
                     .multilineTextAlignment(.center)
             }
-            Text("Point to move · quick pinch to click · hold pinch to drag · fist on a window grabs it, flick to throw it onto the wall · open palm pushed at the camera brings it back")
+            Text("Your hand moves the Mac's cursor (orange ring) · quick pinch clicks · hold pinch to drag · fist on a window grabs it, flick to throw it onto the wall · palm push brings it back")
                 .font(.system(size: 10))
                 .multilineTextAlignment(.center)
-                .opacity(0.85)
+                .opacity(0.9)
         }
         .foregroundStyle(.white)
-        .padding(10)
-        .background(LinearGradient(colors: [.black.opacity(0.55), .clear, .black.opacity(0.6)], startPoint: .top, endPoint: .bottom))
+        .padding(8)
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(orange, lineWidth: 3))
+        .background(LinearGradient(colors: [.black.opacity(0.5), .clear, .black.opacity(0.65)], startPoint: .top, endPoint: .bottom))
     }
 
     private var hintPill: some View {
-        Text(controller.xrayOpen ? "X-ray: pinch inside the window to move it · pinch a corner to resize · hold a fingertip on ✕ to close" : "Pinch, stretch and let go to make a string · strum with open fingers · make a fist to grab a window and flick it onto the wall · push an open palm at the camera to bring it back")
+        Text(controller.xrayOpen ? "X-ray: pinch inside the window to move it · pinch a corner to resize · hold a fingertip on ✕ to close" : "Pinch, stretch and let go to make a string · strum with open fingers · hold a fingertip on ✕ to delete")
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(.white.opacity(0.92))
             .padding(.horizontal, 14)
@@ -243,7 +272,7 @@ struct ContentView: View {
                 .controlSize(.small)
             }
 
-            Text("· K hand cursor · W wall · B back · X x-ray · C clear · R rotate · M mirror · S scale (\(controller.scaleName.rawValue)) · D debug · P perf")
+            Text("· K or ⌃⌥M control mode · W wall · B back · X x-ray · C clear · R rotate · M mirror · S scale (\(controller.scaleName.rawValue)) · D debug · P perf")
                 .font(.system(size: 11))
                 .foregroundStyle(.white.opacity(0.85))
         }
@@ -264,7 +293,7 @@ struct ContentView: View {
         case "x": controller.perform(.toggleXRay)
         case "w": controller.performWall(.throwToWall)
         case "b": controller.performWall(.bringBack)
-        case "k": controller.perform(.toggleCursor)
+        case "k": controller.toggleMode()
         case "r": controller.rotateVideo()
         default: break
         }

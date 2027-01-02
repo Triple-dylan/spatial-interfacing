@@ -53,8 +53,13 @@ public final class StudioController: ObservableObject {
     @Published public var wallNote = ""
     private var wallNoteUntil: TimeInterval = 0
     private lazy var windowMover = WindowMover()
-    /// Your hand is driving the Mac's cursor (the app shrinks to a corner).
+    /// Control mode: your hand is driving the Mac's cursor (the app shrinks to a corner).
     @Published public var cursorMode = false
+    public var mode: AppMode { cursorMode ? .control : .studio }
+    /// 0…1 while a peace sign is held to switch modes, and where the hand is.
+    @Published public var modeSwitchProgress = 0.0
+    @Published public var modeSwitchPoint: Vec2?
+    private var hotkeyMonitors: [Any] = []
     private lazy var cursorDriver = CursorDriver()
     private lazy var wallAnimator = WallAnimator()
     private var held: GrabbedWindow?
@@ -202,6 +207,7 @@ public final class StudioController: ObservableObject {
         }
         startDisplayLoop()
         startPerfSampler()
+        installModeHotkey()
         bootstrapped = true
         await startCurrentInput()
     }
@@ -536,7 +542,13 @@ public final class StudioController: ObservableObject {
         }
         if session.cursorMode, !RuntimeContext.isRunningTests, let target = session.cursor.target {
             cursorDriver.glide(toward: target)
+            if let p = cursorDriver.position {
+                wallAnimator.showCursorRing(at: p, pressed: cursorDriver.isPressed, primaryHeight: windowMover.primaryHeight)
+            }
         }
+        let progress = session.modeSwitch.progress
+        if abs(progress - modeSwitchProgress) > 0.01 { modeSwitchProgress = progress }
+        if session.modeSwitch.progressPoint != modeSwitchPoint { modeSwitchPoint = session.modeSwitch.progressPoint }
 
         handFrameTimes.removeAll { now - $0 > 1.0 }
         if handFrameTimes.count != trackingFPS { trackingFPS = handFrameTimes.count }
@@ -636,7 +648,14 @@ public final class StudioController: ObservableObject {
             wallNote = "Allow Gesture Studio under System Settings › Privacy & Security › Accessibility so it can move the cursor"
             wallNoteUntil = CACurrentMediaTime() + 6
         }
-        if !on { cursorDriver.release() }
+        if !on {
+            cursorDriver.release()
+            wallAnimator.hideCursorRing()
+            if held != nil {
+                held = nil
+                wallAnimator.drop()
+            }
+        }
         guard let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
         if on {
             savedWindowFrame = window.frame
@@ -655,9 +674,33 @@ public final class StudioController: ObservableObject {
         }
     }
 
-    /// Stop button in the small window (click it with the hand cursor or the mouse).
-    public func stopCursor() {
+    /// Switch between Studio and Control (menu bar, ⌃⌥M, the mode button, or a held peace sign).
+    public func toggleMode() {
         apply(session.perform(.toggleCursor))
+    }
+
+    public func setMode(_ m: AppMode) {
+        if m != mode { toggleMode() }
+    }
+
+    /// Kept for the small window's button.
+    public func stopCursor() { setMode(.studio) }
+
+    /// ⌃⌥M switches modes from anywhere (other apps need the Accessibility permission).
+    private func installModeHotkey() {
+        guard hotkeyMonitors.isEmpty, !RuntimeContext.isRunningTests else { return }
+        let isHotkey: @Sendable (NSEvent) -> Bool = { e in
+            e.keyCode == 46 && e.modifierFlags.intersection(.deviceIndependentFlagsMask) == [.control, .option]
+        }
+        if let g = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] e in
+            guard isHotkey(e) else { return }
+            MainActor.assumeIsolated { self?.toggleMode() }
+        }) { hotkeyMonitors.append(g) }
+        if let l = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] e in
+            guard isHotkey(e) else { return e }
+            MainActor.assumeIsolated { self?.toggleMode() }
+            return nil
+        }) { hotkeyMonitors.append(l) }
     }
 
     /// Throw the window you were using onto the projector, or bring it back (W / B keys).
