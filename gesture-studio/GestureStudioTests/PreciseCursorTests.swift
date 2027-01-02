@@ -164,3 +164,21 @@ final class PreciseCursorTests: XCTestCase {
         XCTAssertFalse(events.contains { if case .mouse = $0 { return true } else { return false } }, "no clicks while calibrating")
     }
 }
+
+/// Reading ffmpeg's pipes must never throw the Objective-C exception that ends the app.
+final class PipeReadTests: XCTestCase {
+    func testAnEmptyNonBlockingPipeIsTryAgainNotACrash() throws {
+        var fds: [Int32] = [0, 0]
+        XCTAssertEqual(pipe(&fds), 0)
+        defer { close(fds[0]) }
+        _ = fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL) | O_NONBLOCK)
+        XCTAssertEqual(FFmpegRTSPVideoSource.readChunk(fd: fds[0], maxLength: 64), .timeout)
+        let bytes: [UInt8] = [1, 2, 3]
+        _ = bytes.withUnsafeBytes { write(fds[1], $0.baseAddress, 3) }
+        XCTAssertEqual(FFmpegRTSPVideoSource.readChunk(fd: fds[0], maxLength: 64), .data(Data([1, 2, 3])))
+        close(fds[1])
+        XCTAssertEqual(FFmpegRTSPVideoSource.readChunk(fd: fds[0], maxLength: 64), .eof)
+        let handle = FileHandle(fileDescriptor: fds[0], closeOnDealloc: false)
+        XCTAssertEqual(FFmpegRTSPVideoSource.readWithTimeout(handle: handle, maxLength: 64, timeoutMs: 50), .eof)
+    }
+}

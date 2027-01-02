@@ -255,7 +255,14 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             defer { self?.readerGroup.leave() }
             while true {
-                let chunk = stderrHandle.readData(ofLength: 4096)
+                // FileHandle.readData throws an Objective-C exception (which ends the
+                // whole app) when a read comes back "try again", so read the pipe directly.
+                let chunk: Data
+                switch FFmpegRTSPVideoSource.readWithTimeout(handle: stderrHandle, maxLength: 4096, timeoutMs: 500) {
+                case .timeout: continue
+                case .eof: chunk = Data()
+                case let .data(d): chunk = d
+                }
                 if chunk.isEmpty { break }
                 guard let self else { break }
                 self.lifecycle.async {
@@ -562,15 +569,25 @@ public final class FFmpegRTSPVideoSource: FrameSource, @unchecked Sendable {
         if rc == 0 { return .timeout }
         if rc < 0 { return .eof }
         let revents = pfd.revents
-        if revents & Int16(POLLIN) != 0 {
-            let data = handle.readData(ofLength: maxLength)
-            return data.isEmpty ? .eof : .data(data)
-        }
-        if revents & (Int16(POLLHUP) | Int16(POLLERR) | Int16(POLLNVAL)) != 0 {
-            let data = handle.readData(ofLength: maxLength)
-            return data.isEmpty ? .eof : .data(data)
+        if revents & (Int16(POLLIN) | Int16(POLLHUP) | Int16(POLLERR) | Int16(POLLNVAL)) != 0 {
+            return readChunk(fd: handle.fileDescriptor, maxLength: maxLength)
         }
         return .timeout
+    }
+
+    /// One read(2). "Try again" and interrupted reads come back as `.timeout`
+    /// (never an exception); 0 bytes or a real error is the end.
+    public static func readChunk(fd: Int32, maxLength: Int) -> TimedRead {
+        var buf = [UInt8](repeating: 0, count: max(1, maxLength))
+        while true {
+            let n = buf.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+            if n > 0 { return .data(Data(buf[0..<n])) }
+            if n == 0 { return .eof }
+            let err = errno
+            if err == EINTR { continue }
+            if err == EAGAIN || err == EWOULDBLOCK { return .timeout }
+            return .eof
+        }
     }
 
     private func ensurePixelBufferPool() {
