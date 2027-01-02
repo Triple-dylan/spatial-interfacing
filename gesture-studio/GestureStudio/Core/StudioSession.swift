@@ -16,8 +16,11 @@ public struct StudioSession {
     public var grab = GrabThrowTracker()
     /// Which way the projector screen lies from the main screen (picture directions).
     public var wallDirection = Vec2.zero
-    /// Hand drives the Mac's cursor instead of the strings.
+    /// Control mode: the hand drives the Mac's cursor instead of the strings.
     public var cursorMode = false
+    public var mode: AppMode { cursorMode ? .control : .studio }
+    /// Hold a peace sign for a second to switch modes.
+    public var modeSwitch = PeaceSignSwitch()
     public var cursor = GestureCursor()
     private var lastFrameMs: Double?
 
@@ -70,6 +73,7 @@ public struct StudioSession {
         case .toggleCursor:
             cursorMode.toggle()
             cursor.reset()
+            grab = GrabThrowTracker()
             strings.cancelDraft()
             dwell.reset()
             return [.cursorMode(cursorMode)]
@@ -87,8 +91,13 @@ public struct StudioSession {
         let dtMs = lastFrameMs.map { Geometry.clamp(nowMs - $0, 0, 200) } ?? 0
         lastFrameMs = nowMs
 
+        if modeSwitch.update(tracks: frame.tracks, nowMs: nowMs) {
+            events.append(contentsOf: perform(.toggleCursor))
+            return events
+        }
+
         if cursorMode {
-            // Point to move the Mac's cursor, pinch to click; a fist still throws windows.
+            // Control mode: point to move the Mac's cursor, pinch to click, fist to grab a window.
             events.append(contentsOf: grab.update(tracks: frame.tracks, nowMs: nowMs, viewSize: viewSize, wallDirection: wallDirection)
                 .map { GestureEvent.grabWindow($0) })
             events.append(contentsOf: cursor.update(tracks: frame.tracks, nowMs: nowMs, viewSize: viewSize, skip: grab.busyIDs)
@@ -107,10 +116,8 @@ public struct StudioSession {
 
         // Pinches on the X-ray window move or resize it instead of making strings.
         let windowHands = xray.update(tracks: frame.tracks, viewSize: viewSize)
-        // A closed fist is for grabbing windows, never for strings.
-        events.append(contentsOf: grab.update(tracks: frame.tracks, nowMs: nowMs, viewSize: viewSize, wallDirection: wallDirection)
-            .map { GestureEvent.grabWindow($0) })
-        let fists = grab.busyIDs
+        // Studio mode never touches other windows; a closed fist just doesn't draw strings.
+        let fists = Set(frame.tracks.filter { HandShape.isFist($0.hand) }.map(\.id))
         if let d = strings.draft, fists.contains(d.trackID) { strings.cancelDraft() }
         let skip = windowHands.union(fists)
         let stringTracks = skip.isEmpty ? frame.tracks : frame.tracks.filter { !skip.contains($0.id) }

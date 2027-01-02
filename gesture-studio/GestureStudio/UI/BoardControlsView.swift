@@ -62,7 +62,7 @@ struct BoardControlsView: View {
         switch target.action {
         case .clearBoard: return "Clear board"
         case .toggleXRay: return "X-ray"
-        case .toggleCursor: return "Hand cursor"
+        case .toggleCursor: return "Control mode"
         default: return ""
         }
     }

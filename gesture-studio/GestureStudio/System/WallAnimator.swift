@@ -191,6 +191,47 @@ public final class WallAnimator {
         return CATransform3DConcat(t, p)
     }
 
+    // MARK: cursor ring
+
+    private var ring: CAShapeLayer?
+    private var ringScreen: NSScreen?
+    /// Control mode's cursor color.
+    public static let controlColor = NSColor(red: 1.0, green: 0.55, blue: 0.15, alpha: 1)
+
+    /// An orange ring around the Mac's cursor while your hand drives it (filled
+    /// while pressing). `p` is in cursor coordinates (top-left origin).
+    public func showCursorRing(at p: CGPoint, pressed: Bool, primaryHeight: Double) {
+        let cocoa = CGPoint(x: p.x, y: CGFloat(primaryHeight) - p.y)
+        guard let s = Self.screen(containing: cocoa) else { return }
+        let root = overlay(for: s)
+        if ring == nil || ringScreen != s {
+            ring?.removeFromSuperlayer()
+            let r = CAShapeLayer()
+            r.path = CGPath(ellipseIn: CGRect(x: -22, y: -22, width: 44, height: 44), transform: nil)
+            r.lineWidth = 4
+            r.strokeColor = Self.controlColor.cgColor
+            r.shadowColor = Self.controlColor.cgColor
+            r.shadowOpacity = 0.9
+            r.shadowRadius = 8
+            r.shadowOffset = .zero
+            root.addSublayer(r)
+            ring = r
+            ringScreen = s
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        ring?.position = Self.local(cocoa, on: s)
+        ring?.fillColor = pressed ? Self.controlColor.withAlphaComponent(0.45).cgColor : NSColor.clear.cgColor
+        ring?.transform = CATransform3DMakeScale(pressed ? 0.8 : 1, pressed ? 0.8 : 1, 1)
+        CATransaction.commit()
+    }
+
+    public func hideCursorRing() {
+        ring?.removeFromSuperlayer()
+        ring = nil
+        ringScreen = nil
+    }
+
     // MARK: moves
 
     /// Pick the window up: a glowing card lifts off it.

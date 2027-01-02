@@ -23,6 +23,28 @@ struct GestureStudioApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {}
         }
+
+        // Menu bar icon: shows the mode and switches it.
+        MenuBarExtra {
+            Button {
+                controller.setMode(.studio)
+            } label: {
+                Text(controller.mode == .studio ? "✓ Studio mode: hand plays in the camera window" : "Studio mode: hand plays in the camera window")
+            }
+            Button {
+                controller.setMode(.control)
+            } label: {
+                Text(controller.mode == .control ? "✓ Control mode: hand drives your Mac" : "Control mode: hand drives your Mac")
+            }
+            Divider()
+            Button("Switch mode") { controller.toggleMode() }
+                .keyboardShortcut("m", modifiers: [.control, .option])
+            Text("Or hold a peace sign still for a second")
+            Divider()
+            Button("Quit Gesture Studio") { NSApp.terminate(nil) }
+        } label: {
+            Image(systemName: controller.mode == .control ? "cursorarrow.rays" : "hand.raised.fill")
+        }
     }
 }
 

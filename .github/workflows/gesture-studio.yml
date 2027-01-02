@@ -52,7 +52,7 @@ jobs:
       # A double-click Mac app of the newest work, published as the "latest" release.
       # Done in this job: a second Mac runner can wait in line for a long time.
       - name: Package the app (Apple Silicon and Intel)
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/throw-animation')
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/studio-control-modes')
         run: |
           xcodebuild \
             -project GestureStudio.xcodeproj \
@@ -70,7 +70,7 @@ jobs:
           ls -la "$RUNNER_TEMP/Gesture-Studio.zip"
 
       - name: Publish as the "latest" release
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/throw-animation')
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/studio-control-modes')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
