@@ -49,6 +49,10 @@ public final class StudioController: ObservableObject {
     @Published public var xrayImage: CGImage?
     /// Shown inside the window while no body is found.
     @Published public var xrayHint = ""
+    /// Short note after throwing a window to the wall (cleared after a few seconds).
+    @Published public var wallNote = ""
+    private var wallNoteUntil: TimeInterval = 0
+    private lazy var windowMover = WindowMover()
     @Published public var fatalInputError: String?
     @Published public var singletonBlocked = false
 
@@ -503,6 +507,7 @@ public final class StudioController: ObservableObject {
                     pluckEngine.pluck(frequency: freq, velocity: velocity, detectedAt: now)
                 }
                 if case let .instrumentChanged(i) = event { applyInstrument(i) }
+                if case let .wall(g) = event { performWall(g) }
             }
         } else {
             if let peek = mailbox.peek() {
@@ -515,6 +520,7 @@ public final class StudioController: ObservableObject {
         stringsWereMoving = stringsMoving
 
         updateXRay(now: now)
+        if !wallNote.isEmpty, now > wallNoteUntil { wallNote = "" }
 
         handFrameTimes.removeAll { now - $0 > 1.0 }
         if handFrameTimes.count != trackingFPS { trackingFPS = handFrameTimes.count }
@@ -584,8 +590,18 @@ public final class StudioController: ObservableObject {
         for event in events {
             StudioLogger.shared.logGesture(event)
             if case let .instrumentChanged(i) = event { applyInstrument(i) }
+            if case let .wall(g) = event { performWall(g) }
         }
         applySessionState()
+    }
+
+    /// Throw the window you were using onto the projector, or bring it back.
+    public func performWall(_ g: WallGesture) {
+        guard !RuntimeContext.isRunningTests else { return }
+        let note = g == .throwToWall ? windowMover.throwToWall() : windowMover.bringBack()
+        StudioLogger.shared.logEvent("wall_note \(note)")
+        wallNote = note
+        wallNoteUntil = CACurrentMediaTime() + 4
     }
 
     private func applyInstrument(_ i: Instrument) {

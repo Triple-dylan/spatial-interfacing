@@ -12,6 +12,8 @@ public struct StudioSession {
     public var xray = XRayWindow()
     /// What the strings sound like.
     public var instrument: Instrument = .default
+    /// Fist-and-swipe to throw a window onto the projector.
+    public var wallThrow = FistThrowDetector()
     private var lastFrameMs: Double?
 
     public init(viewSize: Vec2 = Vec2(1280, 800)) {
@@ -85,7 +87,12 @@ public struct StudioSession {
 
         // Pinches on the X-ray window move or resize it instead of making strings.
         let windowHands = xray.update(tracks: frame.tracks, viewSize: viewSize)
-        let stringTracks = windowHands.isEmpty ? frame.tracks : frame.tracks.filter { !windowHands.contains($0.id) }
+        // A closed fist is for throwing windows, never for strings.
+        let (wall, fists) = wallThrow.update(tracks: frame.tracks, nowMs: nowMs, viewSize: viewSize)
+        events.append(contentsOf: wall.map { GestureEvent.wall($0) })
+        if let d = strings.draft, fists.contains(d.trackID) { strings.cancelDraft() }
+        let skip = windowHands.union(fists)
+        let stringTracks = skip.isEmpty ? frame.tracks : frame.tracks.filter { !skip.contains($0.id) }
         events.append(contentsOf: strings.update(tracks: stringTracks, nowMs: nowMs))
         return events
     }

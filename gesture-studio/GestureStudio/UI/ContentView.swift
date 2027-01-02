@@ -93,6 +93,15 @@ struct ContentView: View {
                         hintPill
                             .padding(.top, 76)
                     }
+                    if !controller.wallNote.isEmpty {
+                        Text(controller.wallNote)
+                            .font(.system(size: 14, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Color(red: 0.2, green: 0.45, blue: 0.9).opacity(0.75), in: Capsule())
+                            .padding(.top, 8)
+                    }
                     if let fatal = controller.fatalInputError {
                         Text(fatal)
                             .font(.system(size: 13, design: .monospaced))
@@ -156,7 +165,7 @@ struct ContentView: View {
     }
 
     private var hintPill: some View {
-        Text(controller.xrayOpen ? "X-ray: pinch inside the window to move it · pinch a corner to resize · hold a fingertip on ✕ to close" : "Pinch, stretch and let go to make a string · strum with open fingers · hold a fingertip on ✕ to delete")
+        Text(controller.xrayOpen ? "X-ray: pinch inside the window to move it · pinch a corner to resize · hold a fingertip on ✕ to close" : "Pinch, stretch and let go to make a string · strum with open fingers · fist and swipe up to throw a window to the wall, down to bring it back")
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(.white.opacity(0.92))
             .padding(.horizontal, 14)
@@ -203,7 +212,7 @@ struct ContentView: View {
                 .controlSize(.small)
             }
 
-            Text("· X x-ray · C clear · R rotate · M mirror · S scale (\(controller.scaleName.rawValue)) · D debug · P perf")
+            Text("· W wall · B back · X x-ray · C clear · R rotate · M mirror · S scale (\(controller.scaleName.rawValue)) · D debug · P perf")
                 .font(.system(size: 11))
                 .foregroundStyle(.white.opacity(0.85))
         }
@@ -222,6 +231,8 @@ struct ContentView: View {
         case "p": controller.showPerf.toggle()
         case "c": controller.clearBoard()
         case "x": controller.perform(.toggleXRay)
+        case "w": controller.performWall(.throwToWall)
+        case "b": controller.performWall(.bringBack)
         case "r": controller.rotateVideo()
         default: break
         }
