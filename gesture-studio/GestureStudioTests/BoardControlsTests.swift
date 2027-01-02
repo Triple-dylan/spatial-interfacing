@@ -110,4 +110,52 @@ final class BoardControlsTests: XCTestCase {
         _ = world.update(tracks: [TestHands.track(id: 1, at: near, pinching: true, pinchStarted: true)], nowMs: 0)
         XCTAssertEqual(world.edit?.mode, .resize)
     }
+
+    func testOnlyClearBoardButtonIsLeft() {
+        XCTAssertEqual(BoardLayout.buttons().map(\.action), [.clearBoard])
+    }
+
+    func testBothHandsPinchingPullOutABoxAndNoString() {
+        var session = StudioSession(viewSize: Vec2(1280, 800))
+        // First hand pinches (a string starts), second hand joins a moment later.
+        _ = session.processFresh(TestHands.frame(sequence: 1, tracks: [
+            TestHands.track(id: 1, at: Vec2(300, 250), pinching: true, pinchStarted: true),
+        ], timestamp: 0))
+        XCTAssertNotNil(session.strings.draft)
+        _ = session.processFresh(TestHands.frame(sequence: 2, tracks: [
+            TestHands.track(id: 1, at: Vec2(300, 250), pinching: true),
+            TestHands.track(id: 2, at: Vec2(600, 500), pinching: true, pinchStarted: true),
+        ], timestamp: 0.2))
+        XCTAssertNotNil(session.windows.draft, "two pinches start a box")
+        XCTAssertNil(session.strings.draft, "the string that had started is dropped")
+        _ = session.processFresh(TestHands.frame(sequence: 3, tracks: [
+            TestHands.track(id: 1, at: Vec2(250, 200), pinching: true),
+            TestHands.track(id: 2, at: Vec2(700, 560), pinching: true),
+        ], timestamp: 0.25))
+        XCTAssertEqual(session.windows.draft?.rect.w ?? 0, 450, accuracy: 2)
+        _ = session.processFresh(TestHands.frame(sequence: 4, tracks: [
+            TestHands.track(id: 1, at: Vec2(250, 200), pinchEnded: true),
+            TestHands.track(id: 2, at: Vec2(700, 560), pinching: true),
+        ], timestamp: 0.3))
+        XCTAssertEqual(session.windows.windows.count, 1)
+        XCTAssertTrue(session.strings.strings.isEmpty)
+        let r = session.windows.windows[0].rect
+        XCTAssertEqual(r.x, 250, accuracy: 2)
+        XCTAssertEqual(r.h, 360, accuracy: 2)
+    }
+
+    func testOneHandStillMakesAString() {
+        var session = StudioSession(viewSize: Vec2(1280, 800))
+        _ = session.processFresh(TestHands.frame(sequence: 1, tracks: [
+            TestHands.track(id: 1, at: Vec2(300, 300), pinching: true, pinchStarted: true),
+        ], timestamp: 0))
+        _ = session.processFresh(TestHands.frame(sequence: 2, tracks: [
+            TestHands.track(id: 1, at: Vec2(700, 320), pinching: true),
+        ], timestamp: 0.5))
+        _ = session.processFresh(TestHands.frame(sequence: 3, tracks: [
+            TestHands.track(id: 1, at: Vec2(700, 320), pinchEnded: true),
+        ], timestamp: 0.55))
+        XCTAssertNil(session.windows.draft)
+        XCTAssertTrue(session.windows.windows.isEmpty)
+    }
 }

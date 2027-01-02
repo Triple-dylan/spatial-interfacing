@@ -116,6 +116,11 @@ public struct StringWorld {
     }
 
     /// Process one fresh hand frame. Returns gesture events (exactly once per edge).
+    /// Throw away the string being stretched (the pinch became something else).
+    public mutating func cancelDraft() {
+        draft = nil
+    }
+
     public mutating func update(tracks: [HandTrack], nowMs: Double) -> [GestureEvent] {
         collector.reset()
         liveNote = ""

@@ -82,6 +82,12 @@ public struct WindowWorld {
     private var pendingTwoHand: WindowEdit?
     /// Where a pinch-drawn box started (nil for four-finger drafts).
     private var pinchAnchor: Vec2?
+    /// Second hand of a box being pulled out between two pinches.
+    public private(set) var pairPartner: Int?
+    /// When each hand's current pinch began in empty space.
+    private var emptyPinchStarts: [Int: Double] = [:]
+    /// Both hands must pinch within this long of each other to start a box.
+    public var pairStartMs: Double = 450
 
     public init(viewSize: Vec2 = Vec2(1280, 800)) {
         self.viewSize = viewSize
@@ -107,6 +113,48 @@ public struct WindowWorld {
 
         let pinching = Dictionary(uniqueKeysWithValues: tracks.filter(\.pinching).map { ($0.id, $0) })
         let fourFinger = tracks.filter(\.fourFingerPinching)
+        for t in tracks where t.pinchStarted && windowContaining(t.hand.pinchPoint) == nil {
+            emptyPinchStarts[t.id] = nowMs
+        }
+        emptyPinchStarts = emptyPinchStarts.filter { pinching[$0.key] != nil }
+
+        // --- Box pulled out between two pinching hands ---
+        if let partner = pairPartner, let current = draft {
+            let a = pinching[current.trackID]
+            let b = pinching[partner]
+            if let a, let b {
+                var d = current
+                let p0 = a.hand.pinchPoint, p1 = b.hand.pinchPoint
+                d.rect = Geometry.normalizeRect(x0: p0.x, y0: p0.y, x1: p1.x, y1: p1.y, minSize: 1)
+                d.center = d.rect.center
+                draft = d
+            } else {
+                // Either hand let go: place the box if it's big enough.
+                pairPartner = nil
+                if current.rect.w >= minDrawSize, current.rect.h >= minDrawSize {
+                    lockDraft()
+                } else {
+                    draft = nil
+                }
+            }
+            markHover(tracks)
+            return collector.events
+        }
+        if edit == nil, draft == nil, pinchAnchor == nil {
+            let fresh = emptyPinchStarts.sorted { $0.value < $1.value }
+            if fresh.count >= 2, abs(fresh[1].value - fresh[0].value) <= pairStartMs,
+               let a = pinching[fresh[0].key], let b = pinching[fresh[1].key] {
+                let p0 = a.hand.pinchPoint, p1 = b.hand.pinchPoint
+                let rect = Geometry.normalizeRect(x0: p0.x, y0: p0.y, x1: p1.x, y1: p1.y, minSize: 1)
+                draft = WindowDraft(trackID: a.id, center: rect.center, rect: rect, maxSpread: 0, lastGrowthMs: nowMs)
+                pairPartner = b.id
+                pendingTwoHand = nil
+                emptyPinchStarts.removeAll()
+                collector.emit(.windowCreated(id: -1))
+                markHover(tracks)
+                return collector.events
+            }
+        }
 
         // --- Active edit ---
         if var edit {
@@ -358,6 +406,8 @@ public struct WindowWorld {
     public mutating func clear() {
         windows.removeAll()
         draft = nil
+        pairPartner = nil
+        emptyPinchStarts.removeAll()
         edit = nil
         pendingTwoHand = nil
         pinchAnchor = nil

@@ -15,11 +15,15 @@ struct GestureOverlayView: View {
     private var canvas: some View {
         Canvas { context, size in
             drawTrash(context: &context, size: size)
+            // Skeleton for everyone the camera sees this moment; each X-ray box shows its part.
+            let bones = (controller.windows.isEmpty && controller.draftWindow == nil)
+                ? BoneInk()
+                : XRayBoneRenderer.ink(for: controller.anatomy, hands: controller.tracks.map { $0.hand.joints })
             for window in controller.windows {
-                drawWindow(window, context: &context)
+                drawWindow(window, bones: bones, context: &context)
             }
             if let draft = controller.draftWindow {
-                drawWindow(XRayWindowModel(id: -1, rect: draft.rect, state: "draft"), context: &context)
+                drawWindow(XRayWindowModel(id: -1, rect: draft.rect, state: "draft"), bones: bones, context: &context)
             }
             for string in controller.strings {
                 drawString(string, context: &context)
@@ -46,7 +50,7 @@ struct GestureOverlayView: View {
         )
     }
 
-    private func drawWindow(_ window: XRayWindowModel, context: inout GraphicsContext) {
+    private func drawWindow(_ window: XRayWindowModel, bones: BoneInk, context: inout GraphicsContext) {
         let r = CGRect(x: window.rect.x, y: window.rect.y, width: window.rect.w, height: window.rect.h)
         let shape = Path(roundedRect: r, cornerRadius: 6)
         let hasImage = controller.xrayImages[window.id] != nil
@@ -59,6 +63,10 @@ struct GestureOverlayView: View {
                 layer.fill(shape, with: .color(Color(red: 0.0, green: 0.05, blue: 0.08).opacity(0.85)))
             }
             let t = Date().timeIntervalSinceReferenceDate
+            // Dim the scanner picture a little so the skeleton stands out.
+            if !bones.items.isEmpty {
+                layer.fill(shape, with: .color(.black.opacity(0.25)))
+            }
             // Faint HUD grid.
             var grid = Path()
             let step: CGFloat = 28
@@ -86,6 +94,9 @@ struct GestureOverlayView: View {
                 glow.stroke(line, with: .color(cyan.opacity(0.9)), lineWidth: 4)
             }
             layer.stroke(line, with: .color(.white.opacity(0.85)), lineWidth: 1)
+
+            // Glowing skeleton locked to the body, only inside the box.
+            XRayBoneRenderer.render(bones, in: layer)
 
             // Now and then a thin glitch band flickers across.
             let tick = Int(t * 12)

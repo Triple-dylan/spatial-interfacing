@@ -32,6 +32,8 @@ public final class StudioController: ObservableObject {
     @Published public var xrayImages: [Int: CGImage] = [:]
     /// Changes with every new scanner picture; seeds the flicker.
     public var videoFlickerTick: UInt64 { lastXRayFrame }
+    /// Face and body positions for the X-ray skeleton (view coordinates, smoothed, with fades).
+    @Published public var anatomy: AnatomyFrame = .empty
     /// Which tracker the hands currently come from, in plain words.
     @Published public var trackingSource: String = ""
     /// The camera's own hand-result service, in plain words.
@@ -56,6 +58,9 @@ public final class StudioController: ObservableObject {
     public let pluckEngine = PluckEngine()
     /// Newest camera frame from whichever source is running, for the X-ray view.
     public let latestFrame = LatestPixelBuffer()
+    public let anatomyPipeline = AnatomyPipeline()
+    private let anatomySmoother = AnatomySmoother()
+    private var lastAnatomySerial: UInt64 = 0
     private var visionSeq: UInt64 = 0
     private var huskySeq: UInt64 = 0
     private var visionHandsAt: TimeInterval = 0
@@ -210,6 +215,9 @@ public final class StudioController: ObservableObject {
         pipeline.reset()
         pixelStore.clear()
         latestFrame.clear()
+        anatomyPipeline.reset()
+        anatomySmoother.reset()
+        anatomy = .empty
         xrayImages = [:]
         connectionStatus = "stopped"
     }
@@ -438,6 +446,7 @@ public final class StudioController: ObservableObject {
         if showsPixelPreview, let sample = videoSource.takeLatestSample() {
             if let pixelBuffer = CMSampleBufferGetImageBuffer(sample) {
                 latestFrame.store(pixelBuffer)
+                anatomyPipeline.submit(pixelBuffer, timestamp: now)
             }
             pixelStore.enqueue(sample)
             videoFrameCounter &+= 1
@@ -521,11 +530,17 @@ public final class StudioController: ObservableObject {
         if let draft = session.windows.draft {
             rects[-1] = draft.rect
         }
+        anatomyPipeline.enabled.set(!rects.isEmpty)
         guard !rects.isEmpty else {
             if !xrayImages.isEmpty { xrayImages = [:] }
+            if !anatomy.isEmpty {
+                anatomy = .empty
+                anatomySmoother.reset()
+            }
             lastXRayRects = [:]
             return
         }
+        updateAnatomy()
         guard let latest = latestFrame.latest() else { return }
         let (pixelBuffer, frameNumber) = latest
         guard frameNumber != lastXRayFrame || rects != lastXRayRects else { return }
@@ -543,6 +558,17 @@ public final class StudioController: ObservableObject {
             }
         }
         xrayImages = images
+    }
+
+    /// Pick up Vision's newest face and body result, smooth it, and apply fades.
+    private func updateAnatomy() {
+        if let obs = anatomyPipeline.take(), obs.serial != lastAnatomySerial {
+            lastAnatomySerial = obs.serial
+            let mapped = AnatomyMapping.frame(obs, viewSize: session.viewSize, mirrored: mirrored)
+            _ = anatomySmoother.smooth(mapped, t: obs.timestamp)
+        }
+        let next = anatomySmoother.current(t: CACurrentMediaTime())
+        if next != anatomy { anatomy = next }
     }
 
     private func activeMailbox() -> HandFrameMailbox {
@@ -725,6 +751,7 @@ extension StudioController: FrameSourceDelegate {
         if source is AVCaptureFrameSource {
             if let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) {
                 latestFrame.store(pixelBuffer)
+                anatomyPipeline.submit(pixelBuffer, timestamp: CACurrentMediaTime())
             }
             pipeline.process(sampleBuffer: sampleBuffer, orientation: orientation)
             let t = CACurrentMediaTime()

@@ -41,22 +41,12 @@ public enum BoardLayout {
     public static let handleSize = 30.0
 
     public static func buttons() -> [BoardTarget] {
-        var x = margin
-        var out: [BoardTarget] = []
-        for tool in BoardTool.allCases {
-            out.append(BoardTarget(
-                id: "tool.\(tool.rawValue)",
-                rect: CGRectLike(x: x, y: margin, w: buttonSize.x, h: buttonSize.y),
-                action: .selectTool(tool)
-            ))
-            x += buttonSize.x + buttonGap
-        }
-        out.append(BoardTarget(
+        // Strings and boxes are told apart by gesture, so the only button is Clear board.
+        [BoardTarget(
             id: "clear",
-            rect: CGRectLike(x: x + buttonGap, y: margin, w: buttonSize.x, h: buttonSize.y),
+            rect: CGRectLike(x: margin, y: margin, w: buttonSize.x, h: buttonSize.y),
             action: .clearBoard
-        ))
-        return out
+        )]
     }
 
     /// Delete handle beside a string's middle, on the upper side of the string.
