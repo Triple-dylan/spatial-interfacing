@@ -90,26 +90,4 @@ final class PreviewMappingTests: XCTestCase {
         XCTAssertEqual(bottomRight.x, content.x + content.w, accuracy: 0.5)
         XCTAssertEqual(bottomRight.y, content.y + content.h, accuracy: 0.5)
     }
-
-    func testXrayCropIsRegionNotWholeFrame() {
-        let video = Vec2(1920, 1080)
-        let view = Vec2(1280, 800)
-        let window = CGRectLike(x: 400, y: 200, w: 320, h: 240)
-        let crop = PreviewMapping.xrayVideoCrop(
-            windowRect: window, videoSize: video, viewSize: view, mirrored: true
-        )
-        XCTAssertNotNil(crop)
-        // Must be a partial crop, not the entire 0…1 frame.
-        XCTAssertLessThan(crop!.w, 0.999)
-        XCTAssertLessThan(crop!.h, 0.999)
-        XCTAssertGreaterThan(crop!.w, 0.05)
-        XCTAssertGreaterThan(crop!.h, 0.05)
-
-        // Round-trip: window center maps into crop.
-        let centerCapture = PreviewMapping.viewPointToCaptureDevice(
-            window.center, videoSize: video, viewSize: view, mirrored: true
-        )
-        XCTAssertNotNil(centerCapture)
-        XCTAssertTrue(Geometry.pointInRect(centerCapture!, crop!))
-    }
 }

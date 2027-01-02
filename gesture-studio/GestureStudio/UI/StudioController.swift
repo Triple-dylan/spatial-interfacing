@@ -23,22 +23,13 @@ public final class StudioController: ObservableObject {
     @Published public var scaleName: ScaleName = .pentatonic
     @Published public var tracks: [HandTrack] = []
     @Published public var strings: [HarpString] = []
-    @Published public var windows: [XRayWindowModel] = []
     @Published public var trashHot = false
     @Published public var draftString: StringDraft?
-    @Published public var draftWindow: WindowDraft?
     @Published public var perfText = ""
-    /// X-ray picture for each window id (the draft window uses -1).
-    @Published public var xrayImages: [Int: CGImage] = [:]
-    /// Changes with every new scanner picture; seeds the flicker.
-    public var videoFlickerTick: UInt64 { lastXRayFrame }
-    /// Face and body positions for the X-ray skeleton (view coordinates, smoothed, with fades).
-    @Published public var anatomy: AnatomyFrame = .empty
     /// Which tracker the hands currently come from, in plain words.
     @Published public var trackingSource: String = ""
     /// The camera's own hand-result service, in plain words.
     @Published public var huskyHandStatus: String = ""
-    @Published public var tool: BoardTool = .strings
     /// How the HuskyLens picture is turned; remembered between launches.
     @Published public private(set) var rotation: VideoRotation =
         VideoRotation(rawValue: UserDefaults.standard.integer(forKey: "videoRotation")) ?? .none
@@ -56,20 +47,12 @@ public final class StudioController: ObservableObject {
     public let videoSource = FFmpegRTSPVideoSource()
     public let pixelStore = SampleBufferStore()
     public let pluckEngine = PluckEngine()
-    /// Newest camera frame from whichever source is running, for the X-ray view.
-    public let latestFrame = LatestPixelBuffer()
-    public let anatomyPipeline = AnatomyPipeline()
-    private let anatomySmoother = AnatomySmoother()
-    private var lastAnatomySerial: UInt64 = 0
     private var visionSeq: UInt64 = 0
     private var huskySeq: UInt64 = 0
     private var visionHandsAt: TimeInterval = 0
     private var huskyHandsAt: TimeInterval = 0
     private var lastStatusRefresh: TimeInterval = 0
     private var usingHuskyHands = false
-    private let xrayRenderer = XRayRenderer()
-    private var lastXRayFrame: UInt64 = 0
-    private var lastXRayRects: [Int: CGRectLike] = [:]
     public var session = StudioSession()
     public var replaySource: JSONLReplaySource?
     public let singletonLock = FFmpegLifecycle.SingletonLock()
@@ -214,11 +197,6 @@ public final class StudioController: ObservableObject {
         replaySource?.stop()
         pipeline.reset()
         pixelStore.clear()
-        latestFrame.clear()
-        anatomyPipeline.reset()
-        anatomySmoother.reset()
-        anatomy = .empty
-        xrayImages = [:]
         connectionStatus = "stopped"
     }
 
@@ -444,10 +422,6 @@ public final class StudioController: ObservableObject {
         lastOverlayTime = now
 
         if showsPixelPreview, let sample = videoSource.takeLatestSample() {
-            if let pixelBuffer = CMSampleBufferGetImageBuffer(sample) {
-                latestFrame.store(pixelBuffer)
-                anatomyPipeline.submit(pixelBuffer, timestamp: now)
-            }
             pixelStore.enqueue(sample)
             videoFrameCounter &+= 1
             cameraFrameTimes.append(now)
@@ -517,58 +491,7 @@ public final class StudioController: ObservableObject {
         handFrameTimes.removeAll { now - $0 > 1.0 }
         if handFrameTimes.count != trackingFPS { trackingFPS = handFrameTimes.count }
 
-        updateXRay()
         updatePerfHUD(now: now)
-    }
-
-    /// Re-render X-ray windows when a new camera frame arrives or a window moves.
-    private func updateXRay() {
-        var rects: [Int: CGRectLike] = [:]
-        for window in session.windows.windows {
-            rects[window.id] = window.rect
-        }
-        if let draft = session.windows.draft {
-            rects[-1] = draft.rect
-        }
-        anatomyPipeline.enabled.set(!rects.isEmpty)
-        guard !rects.isEmpty else {
-            if !xrayImages.isEmpty { xrayImages = [:] }
-            if !anatomy.isEmpty {
-                anatomy = .empty
-                anatomySmoother.reset()
-            }
-            lastXRayRects = [:]
-            return
-        }
-        updateAnatomy()
-        guard let latest = latestFrame.latest() else { return }
-        let (pixelBuffer, frameNumber) = latest
-        guard frameNumber != lastXRayFrame || rects != lastXRayRects else { return }
-        lastXRayFrame = frameNumber
-        lastXRayRects = rects
-        var images: [Int: CGImage] = [:]
-        for (id, rect) in rects {
-            if let image = xrayRenderer.render(
-                pixelBuffer: pixelBuffer,
-                windowRect: rect,
-                viewSize: session.viewSize,
-                mirrored: mirrored
-            ) {
-                images[id] = image
-            }
-        }
-        xrayImages = images
-    }
-
-    /// Pick up Vision's newest face and body result, smooth it, and apply fades.
-    private func updateAnatomy() {
-        if let obs = anatomyPipeline.take(), obs.serial != lastAnatomySerial {
-            lastAnatomySerial = obs.serial
-            let mapped = AnatomyMapping.frame(obs, viewSize: session.viewSize, mirrored: mirrored)
-            _ = anatomySmoother.smooth(mapped, t: obs.timestamp)
-        }
-        let next = anatomySmoother.current(t: CACurrentMediaTime())
-        if next != anatomy { anatomy = next }
     }
 
     private func activeMailbox() -> HandFrameMailbox {
@@ -620,10 +543,6 @@ public final class StudioController: ObservableObject {
         if husky != huskyHandStatus { huskyHandStatus = husky }
     }
 
-    public func selectTool(_ tool: BoardTool) {
-        apply(session.perform(.selectTool(tool)))
-    }
-
     public func clearBoard() {
         apply(session.perform(.clearBoard))
     }
@@ -639,13 +558,10 @@ public final class StudioController: ObservableObject {
     }
 
     private func applySessionState() {
-        tool = session.tool
         dwellProgress = session.dwell.progress
         strings = session.strings.strings
-        windows = session.windows.windows
-        trashHot = session.strings.trashHot || session.windows.trashHot
+        trashHot = session.strings.trashHot
         draftString = session.strings.draft
-        draftWindow = session.windows.draft
         liveNote = session.strings.liveNote
         hintVisible = session.strings.hintVisible
         tracks = session.handTracker.tracks
@@ -749,10 +665,6 @@ extension StudioController: FrameSourceDelegate {
         orientation: CGImagePropertyOrientation
     ) {
         if source is AVCaptureFrameSource {
-            if let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) {
-                latestFrame.store(pixelBuffer)
-                anatomyPipeline.submit(pixelBuffer, timestamp: CACurrentMediaTime())
-            }
             pipeline.process(sampleBuffer: sampleBuffer, orientation: orientation)
             let t = CACurrentMediaTime()
             DispatchQueue.main.async {

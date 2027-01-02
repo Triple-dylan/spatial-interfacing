@@ -1,25 +1,10 @@
 import Foundation
 
-/// What a one-hand pinch-and-stretch draws.
-public enum BoardTool: String, CaseIterable, Sendable {
-    case strings
-    case xray
-
-    public var label: String {
-        switch self {
-        case .strings: return "Strings"
-        case .xray: return "X-ray box"
-        }
-    }
-}
-
 /// Something on screen you press by holding a fingertip on it (or clicking it).
 public struct BoardTarget: Equatable, Sendable, Identifiable {
     public enum Action: Equatable, Sendable {
-        case selectTool(BoardTool)
         case clearBoard
         case deleteString(Int)
-        case deleteWindow(Int)
     }
 
     public var id: String
@@ -41,7 +26,6 @@ public enum BoardLayout {
     public static let handleSize = 30.0
 
     public static func buttons() -> [BoardTarget] {
-        // Strings and boxes are told apart by gesture, so the only button is Clear board.
         [BoardTarget(
             id: "clear",
             rect: CGRectLike(x: margin, y: margin, w: buttonSize.x, h: buttonSize.y),
@@ -58,21 +42,8 @@ public enum BoardLayout {
         return CGRectLike(x: c.x - handleSize / 2, y: c.y - handleSize / 2, w: handleSize, h: handleSize)
     }
 
-    /// Delete handle just above an X-ray window's top-right corner, clear of the
-    /// corner you pinch to resize.
-    public static func deleteHandle(for w: XRayWindowModel) -> CGRectLike {
-        let above = w.rect.minY - handleSize - 8
-        return CGRectLike(
-            x: w.rect.maxX - handleSize, y: above >= 4 ? above : w.rect.minY + 6,
-            w: handleSize, h: handleSize
-        )
-    }
-
-    public static func targets(strings: [HarpString], windows: [XRayWindowModel]) -> [BoardTarget] {
+    public static func targets(strings: [HarpString]) -> [BoardTarget] {
         var out = buttons()
-        for w in windows {
-            out.append(BoardTarget(id: "del.window.\(w.id)", rect: deleteHandle(for: w), action: .deleteWindow(w.id)))
-        }
         for s in strings {
             out.append(BoardTarget(id: "del.string.\(s.id)", rect: deleteHandle(for: s), action: .deleteString(s.id)))
         }
