@@ -5,6 +5,16 @@ import Foundation
 /// Moves another app's window (say, a browser playing YouTube) onto the projector
 /// and back, using the macOS Accessibility API. Needs Gesture Studio to be allowed
 /// under System Settings › Privacy & Security › Accessibility.
+/// A window picked up by a fist.
+public struct GrabbedWindow {
+    public var window: AXUIElement
+    public var pid: pid_t
+    public var name: String
+    public var icon: NSImage?
+    /// Accessibility frame (top-left origin).
+    public var frame: WallGeometry.Rect
+}
+
 @MainActor
 public final class WindowMover {
     private var lastOtherApp: pid_t?
@@ -84,6 +94,73 @@ public final class WindowMover {
         _ = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, sv)
         _ = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, pv)
         return a == .success
+    }
+
+    public var primaryHeight: Double { Self.screens().first?.cocoa.h ?? 0 }
+
+    /// The projector screen (Cocoa frame and visible frame), if one is connected.
+    public func wallScreen() -> (frame: WallGeometry.Rect, visible: WallGeometry.Rect)? {
+        let s = Self.screens()
+        guard let i = WallGeometry.wallScreenIndex(s.map(\.cocoa)) else { return nil }
+        return (s[i].cocoa, s[i].visible)
+    }
+
+    public func mainScreen() -> (frame: WallGeometry.Rect, visible: WallGeometry.Rect)? {
+        Self.screens().first.map { ($0.cocoa, $0.visible) }
+    }
+
+    private static func grabbed(_ window: AXUIElement, pid: pid_t) -> GrabbedWindow? {
+        guard let f = frame(of: window) else { return nil }
+        let app = NSRunningApplication(processIdentifier: pid)
+        return GrabbedWindow(window: window, pid: pid, name: app?.localizedName ?? "Window", icon: app?.icon, frame: f)
+    }
+
+    /// The window you were using before Gesture Studio.
+    public func frontWindow() -> GrabbedWindow? {
+        guard let app = targetApp(), let w = Self.window(of: app.processIdentifier) else { return nil }
+        return Self.grabbed(w, pid: app.processIdentifier)
+    }
+
+    /// The topmost ordinary window under a point (Accessibility coordinates).
+    public func window(at point: CGPoint) -> GrabbedWindow? {
+        let me = ProcessInfo.processInfo.processIdentifier
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        for w in info {
+            guard let layer = w[kCGWindowLayer as String] as? Int, layer == 0,
+                  let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != me,
+                  let b = w[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: b), rect.contains(point) else { continue }
+            // Match the Accessibility window with the same frame.
+            let app = AXUIElementCreateApplication(pid)
+            var list: CFTypeRef?
+            if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &list) == .success,
+               let windows = list as? [AXUIElement] {
+                for aw in windows {
+                    if let f = Self.frame(of: aw), abs(f.x - rect.minX) < 6, abs(f.y - rect.minY) < 6,
+                       abs(f.w - rect.width) < 6, abs(f.h - rect.height) < 6 {
+                        return Self.grabbed(aw, pid: pid)
+                    }
+                }
+            }
+            if let aw = Self.window(of: pid) { return Self.grabbed(aw, pid: pid) }
+        }
+        return nil
+    }
+
+    /// Moves a grabbed window onto the projector, filling it. Returns a line to show.
+    @discardableResult
+    public func send(_ g: GrabbedWindow) -> String {
+        guard let wall = wallScreen() else { return "Connect a projector or second screen to throw windows onto the wall" }
+        let target = WallGeometry.accessibilityRect(wall.visible, primaryHeight: primaryHeight)
+        guard Self.move(g.window, to: target) else { return "\(g.name) wouldn't let its window move" }
+        thrown = (g.window, g.pid, g.frame)
+        return "Threw \(g.name) onto the wall"
+    }
+
+    /// The window on the wall and where it came from, if there is one.
+    public func thrownWindow() -> (grabbed: GrabbedWindow, home: WallGeometry.Rect)? {
+        guard let t = thrown, let g = Self.grabbed(t.window, pid: t.pid) else { return nil }
+        return (g, t.home)
     }
 
     /// Sends the window you were using onto the projector, filling it. Returns a

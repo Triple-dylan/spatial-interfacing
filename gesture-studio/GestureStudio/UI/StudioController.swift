@@ -56,6 +56,10 @@ public final class StudioController: ObservableObject {
     /// Your hand is driving the Mac's cursor (the app shrinks to a corner).
     @Published public var cursorMode = false
     private lazy var cursorDriver = CursorDriver()
+    private lazy var wallAnimator = WallAnimator()
+    private var held: GrabbedWindow?
+    private var grabStart = Vec2.zero
+    private var lastWallDirectionCheck: TimeInterval = 0
     private var savedWindowFrame: NSRect?
     @Published public var fatalInputError: String?
     @Published public var singletonBlocked = false
@@ -526,6 +530,10 @@ public final class StudioController: ObservableObject {
 
         updateXRay(now: now)
         if !wallNote.isEmpty, now > wallNoteUntil { wallNote = "" }
+        if now - lastWallDirectionCheck > 2, !RuntimeContext.isRunningTests {
+            lastWallDirectionCheck = now
+            refreshWallDirection()
+        }
         if session.cursorMode, !RuntimeContext.isRunningTests, let target = session.cursor.target {
             cursorDriver.glide(toward: target)
         }
@@ -606,6 +614,9 @@ public final class StudioController: ObservableObject {
 
     private func handleCursorEvent(_ event: GestureEvent) {
         switch event {
+        case let .grabWindow(g):
+            guard !RuntimeContext.isRunningTests else { return }
+            handleGrab(g)
         case let .mouse(m):
             guard !RuntimeContext.isRunningTests else { return }
             cursorDriver.perform(m)
@@ -649,13 +660,84 @@ public final class StudioController: ObservableObject {
         apply(session.perform(.toggleCursor))
     }
 
-    /// Throw the window you were using onto the projector, or bring it back.
+    /// Throw the window you were using onto the projector, or bring it back (W / B keys).
     public func performWall(_ g: WallGesture) {
         guard !RuntimeContext.isRunningTests else { return }
-        let note = g == .throwToWall ? windowMover.throwToWall() : windowMover.bringBack()
-        StudioLogger.shared.logEvent("wall_note \(note)")
-        wallNote = note
-        wallNoteUntil = CACurrentMediaTime() + 4
+        switch g {
+        case .throwToWall:
+            handleGrab(.grab(at: .zero))
+            if held != nil { handleGrab(.throwToWall) }
+        case .bringBack:
+            handleGrab(.pullBack)
+        }
+    }
+
+    private func note(_ text: String, seconds: Double = 4) {
+        StudioLogger.shared.logEvent("wall_note \(text)")
+        wallNote = text
+        wallNoteUntil = CACurrentMediaTime() + seconds
+    }
+
+    /// Fist grabs a window into a glowing card, a flick throws it onto the wall,
+    /// an open palm pushed at the camera pulls it back.
+    private func handleGrab(_ g: GrabEvent) {
+        switch g {
+        case let .grab(at):
+            guard windowMover.wallScreen() != nil else {
+                note("Connect a projector or second screen to throw windows onto the wall")
+                return
+            }
+            guard WindowMover.hasPermission(prompt: true) else {
+                note("Allow Gesture Studio under System Settings › Privacy & Security › Accessibility, then try again", seconds: 6)
+                return
+            }
+            let target: GrabbedWindow?
+            if cursorMode, let p = cursorDriver.position {
+                target = windowMover.window(at: p)
+            } else {
+                target = windowMover.frontWindow()
+            }
+            guard let target else {
+                note(cursorMode ? "Point at a window, then make a fist to grab it" : "Click the window you want to throw (like YouTube), then make a fist")
+                return
+            }
+            held = target
+            grabStart = at
+            wallAnimator.lift(target, primaryHeight: windowMover.primaryHeight)
+        case let .move(to):
+            guard held != nil else { return }
+            wallAnimator.follow(delta: to - grabStart)
+        case .drop:
+            held = nil
+            wallAnimator.drop()
+        case .throwToWall:
+            guard let h = held, let wall = windowMover.wallScreen() else { return }
+            held = nil
+            wallAnimator.throwCard(toWall: wall.visible) { [weak self] in
+                guard let self else { return }
+                self.note(self.windowMover.send(h))
+            }
+        case .pullBack:
+            guard let thrown = windowMover.thrownWindow(), let wall = windowMover.wallScreen() else {
+                note("Nothing on the wall to bring back")
+                return
+            }
+            wallAnimator.pullBack(thrown.grabbed, from: wall.visible, to: thrown.home, primaryHeight: windowMover.primaryHeight) { [weak self] in
+                guard let self else { return }
+                self.note(self.windowMover.bringBack())
+            }
+        }
+    }
+
+    /// Which way the projector lies from the main screen, in camera-picture directions.
+    private func refreshWallDirection() {
+        guard let main = windowMover.mainScreen(), let wall = windowMover.wallScreen() else {
+            session.wallDirection = .zero
+            return
+        }
+        // Cocoa y points up; the picture's y points down.
+        session.wallDirection = Vec2((wall.frame.x + wall.frame.w / 2) - (main.frame.x + main.frame.w / 2),
+                                     -((wall.frame.y + wall.frame.h / 2) - (main.frame.y + main.frame.h / 2)))
     }
 
     private func applyInstrument(_ i: Instrument) {

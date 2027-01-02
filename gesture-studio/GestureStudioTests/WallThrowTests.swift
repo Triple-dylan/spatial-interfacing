@@ -23,35 +23,59 @@ final class WallThrowTests: XCTestCase {
     }
 
     func testFistIsRecognisedAndOpenHandIsNot() {
-        XCTAssertTrue(FistThrowDetector.isFist(Self.fist(at: Vec2(400, 400))))
-        XCTAssertFalse(FistThrowDetector.isFist(HandFixtures.openHand(at: Vec2(400, 400))))
-        XCTAssertFalse(FistThrowDetector.isFist(HandFixtures.pinchingHand(at: Vec2(400, 400))))
+        XCTAssertTrue(HandShape.isFist(Self.fist(at: Vec2(400, 400))))
+        XCTAssertFalse(HandShape.isFist(HandFixtures.openHand(at: Vec2(400, 400))))
+        XCTAssertFalse(HandShape.isFist(HandFixtures.pinchingHand(at: Vec2(400, 400))))
     }
 
-    private func swipe(_ d: inout FistThrowDetector, from: Vec2, by delta: Vec2, overMs: Double, startMs: Double = 0) -> [WallGesture] {
-        var out: [WallGesture] = []
+    private func hold(_ g: inout GrabThrowTracker, from: Vec2, by delta: Vec2, overMs: Double, startMs: Double = 0,
+                      wall: Vec2 = .zero, grow: Double = 1) -> [GrabEvent] {
+        var out: [GrabEvent] = []
         let steps = 10
         for i in 0...steps {
-            let t = startMs + overMs * Double(i) / Double(steps)
-            let p = from + delta * (Double(i) / Double(steps))
-            out += d.update(tracks: [Self.track(Self.fist(at: p))], nowMs: t, viewSize: Vec2(1280, 800)).gestures
+            let f = Double(i) / Double(steps)
+            var hand = Self.fist(at: from + delta * f)
+            let s = 1 + (grow - 1) * f
+            let c = hand.centroid
+            hand.joints = hand.joints.map { c + ($0 - c) * s }
+            hand.rawJoints = hand.joints
+            out += g.update(tracks: [Self.track(hand)], nowMs: startMs + overMs * f, viewSize: Vec2(1280, 800), wallDirection: wall)
         }
-        return out
+        return out.filter { if case .move = $0 { return false } else { return true } }
     }
 
-    func testFistSwipeUpThrowsOnceAndDownBringsBack() {
-        var d = FistThrowDetector()
-        XCTAssertEqual(swipe(&d, from: Vec2(600, 600), by: Vec2(0, -250), overMs: 300), [.throwToWall])
-        // Hand opens, then a fist swipes down after the quiet time.
-        _ = d.update(tracks: [Self.track(HandFixtures.openHand(at: Vec2(600, 350)))], nowMs: 1400, viewSize: Vec2(1280, 800))
-        XCTAssertEqual(swipe(&d, from: Vec2(600, 300), by: Vec2(0, 250), overMs: 300, startMs: 1500), [.bringBack])
+    func testFistGrabsThenFlickTowardTheWallThrows() {
+        var g = GrabThrowTracker()
+        // Hold still long enough to grab.
+        var events = hold(&g, from: Vec2(600, 400), by: .zero, overMs: 200)
+        XCTAssertEqual(events.count, 1)
+        guard case .grab = events.first else { return XCTFail("grab first") }
+        // Projector to the right: a fast flick right throws.
+        events = hold(&g, from: Vec2(600, 400), by: Vec2(300, 20), overMs: 200, startMs: 233, wall: Vec2(1, 0))
+        XCTAssertEqual(events, [.throwToWall])
     }
 
-    func testSlowDriftAndSidewaysSwipeDoNothing() {
-        var d = FistThrowDetector()
-        XCTAssertEqual(swipe(&d, from: Vec2(600, 600), by: Vec2(0, -250), overMs: 3000), [], "too slow")
-        var e = FistThrowDetector()
-        XCTAssertEqual(swipe(&e, from: Vec2(300, 400), by: Vec2(400, -150), overMs: 300), [], "mostly sideways")
+    func testPushingTheFistAtTheCameraThrowsAndOpeningItDrops() {
+        var g = GrabThrowTracker()
+        _ = hold(&g, from: Vec2(600, 400), by: .zero, overMs: 200)
+        XCTAssertEqual(hold(&g, from: Vec2(600, 400), by: .zero, overMs: 250, startMs: 233, grow: 1.5), [.throwToWall])
+
+        var h = GrabThrowTracker()
+        _ = hold(&h, from: Vec2(600, 400), by: .zero, overMs: 200)
+        XCTAssertEqual(hold(&h, from: Vec2(600, 400), by: Vec2(60, 0), overMs: 600, startMs: 233), [], "slow drift just carries the card")
+        let out = h.update(tracks: [Self.track(HandFixtures.openHand(at: Vec2(660, 400)))], nowMs: 900, viewSize: Vec2(1280, 800))
+        XCTAssertTrue(out.contains(.drop))
+    }
+
+    func testOpenPalmPushedAtTheCameraPullsBack() {
+        var g = GrabThrowTracker()
+        var out: [GrabEvent] = []
+        for i in 0...10 {
+            let s = 1 + 0.5 * Double(i) / 10
+            let hand = HandFixtures.openHand(at: Vec2(640, 400), scale: s)
+            out += g.update(tracks: [Self.track(hand)], nowMs: Double(i) * 30, viewSize: Vec2(1280, 800))
+        }
+        XCTAssertEqual(out, [.pullBack])
     }
 
     func testAFistNeverDrawsAString() {

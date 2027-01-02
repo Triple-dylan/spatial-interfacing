@@ -59,6 +59,9 @@ public final class StudioLogger: @unchecked Sendable {
         case let .wall(g): logEvent("wall \(g.rawValue)")
         case .mouse: break
         case let .cursorMode(on): logEvent("cursor_mode \(on)")
+        case let .grabWindow(g):
+            if case .move = g { break }
+            logEvent("grab_window \(g)")
         }
     }
 
