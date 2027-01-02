@@ -196,6 +196,18 @@ struct SettingsPanel: View {
             .pickerStyle(.segmented)
 
             Divider()
+            Text("Control mode").font(.headline)
+            HStack {
+                Button("Calibrate to my reach…") { controller.startCalibration() }
+                if controller.hasCalibration {
+                    Button("Reset") { controller.resetCalibration() }
+                }
+                Spacer()
+                Text(controller.hasCalibration ? "Calibrated" : "Standard reach")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Divider()
             Toggle("Show hand points", isOn: $controller.showDebugJoints)
             Toggle("Show performance", isOn: $controller.showPerf)
 
@@ -317,6 +329,15 @@ struct ControlMiniView: View {
                 .background(Theme.control.opacity(0.22), in: Capsule())
                 .overlay(Capsule().strokeBorder(Theme.control.opacity(0.6), lineWidth: 1))
                 Spacer()
+                Button { controller.calibrating ? controller.cancelCalibration() : controller.startCalibration() } label: {
+                    Image(systemName: controller.calibrating ? "xmark" : "scope")
+                        .font(.system(size: 11, weight: .bold))
+                        .frame(width: 26, height: 24)
+                        .background(Color.white.opacity(0.16), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(controller.calibrating ? "Stop calibrating" : "Calibrate: point at four targets so the cursor matches your reach")
                 Button { controller.setMode(.studio) } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.uturn.backward").font(.system(size: 10, weight: .bold))
@@ -346,7 +367,7 @@ struct ControlMiniView: View {
 
             Spacer(minLength: 0)
 
-            Text(controller.wallNote.isEmpty ? "Pinch to click · fist on a window to grab it" : controller.wallNote)
+            Text(miniLine)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.white.opacity(0.9))
                 .multilineTextAlignment(.center)
@@ -357,5 +378,12 @@ struct ControlMiniView: View {
         }
         .foregroundStyle(.white)
         .overlay(Rectangle().strokeBorder(Theme.control, lineWidth: 2))
+    }
+
+    private var miniLine: String {
+        if controller.calibrating {
+            return "Point at target \(min(controller.calibrationStep + 1, 4)) of 4 and hold still"
+        }
+        return controller.wallNote.isEmpty ? "Pinch to click · fist on a window to grab it" : controller.wallNote
     }
 }

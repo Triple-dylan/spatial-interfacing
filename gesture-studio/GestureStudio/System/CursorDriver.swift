@@ -17,13 +17,28 @@ public final class CursorDriver {
     public var position: CGPoint? { current }
     public var isPressed: Bool { buttonDown }
 
-    /// Glide toward `target` (0…1 across the main screen); call every display frame.
-    public func glide(toward target: Vec2) {
+    /// The screen size the cursor maps onto, in points.
+    public static var screenSize: Vec2 {
+        let b = mainBounds
+        return Vec2(Double(b.width), Double(b.height))
+    }
+
+    /// Move to `target` (0…1 across the main screen) every display frame. Between
+    /// camera frames it carries on along `velocity` (up to 50 ms) so the cursor
+    /// moves smoothly at the display's rate without trailing behind your hand.
+    public func glide(toward target: Vec2, velocity: Vec2 = .zero, ageSeconds: Double = 0) {
         let b = Self.mainBounds
-        let goal = CGPoint(x: b.minX + CGFloat(target.x) * (b.width - 1), y: b.minY + CGFloat(target.y) * (b.height - 1))
+        let ahead = min(max(ageSeconds, 0), 0.05)
+        let tx = Geometry.clamp(target.x + velocity.x * ahead, 0, 1)
+        let ty = Geometry.clamp(target.y + velocity.y * ahead, 0, 1)
+        let goal = CGPoint(x: b.minX + CGFloat(tx) * (b.width - 1), y: b.minY + CGFloat(ty) * (b.height - 1))
         let from = current ?? goal
-        let next = CGPoint(x: from.x + (goal.x - from.x) * 0.45, y: from.y + (goal.y - from.y) * 0.45)
-        if let c = current, abs(c.x - next.x) < 0.3, abs(c.y - next.y) < 0.3 { return }
+        // A light touch of easing only to hide single-pixel steps; a held
+        // (frozen) target is reached exactly.
+        let still = velocity == .zero
+        let k: CGFloat = still ? 1 : 0.8
+        let next = CGPoint(x: from.x + (goal.x - from.x) * k, y: from.y + (goal.y - from.y) * k)
+        if let c = current, abs(c.x - next.x) < 0.25, abs(c.y - next.y) < 0.25 { return }
         current = next
         post(buttonDown ? .leftMouseDragged : .mouseMoved, at: next)
     }

@@ -21,6 +21,8 @@ public struct StudioSession {
     public var mode: AppMode { cursorMode ? .control : .studio }
     /// Hold a peace sign for a second to switch modes.
     public var modeSwitch = PeaceSignSwitch()
+    /// Learning your reach for Control mode (point at four targets).
+    public var calibrating: CalibrationRun?
     public var cursor = GestureCursor()
     private var lastFrameMs: Double?
 
@@ -91,8 +93,23 @@ public struct StudioSession {
         let dtMs = lastFrameMs.map { Geometry.clamp(nowMs - $0, 0, 200) } ?? 0
         lastFrameMs = nowMs
 
-        if modeSwitch.update(tracks: frame.tracks, nowMs: nowMs) {
+        if calibrating == nil, modeSwitch.update(tracks: frame.tracks, nowMs: nowMs) {
             events.append(contentsOf: perform(.toggleCursor))
+            return events
+        }
+
+        if var run = calibrating {
+            if let cal = run.update(tracks: frame.tracks, nowMs: nowMs, viewSize: viewSize) {
+                cursor.calibration = cal
+                cursor.reset()
+                calibrating = nil
+                events.append(.calibrated(cal))
+            } else if run.finished {
+                calibrating = nil
+                events.append(.calibrationFailed)
+            } else {
+                calibrating = run
+            }
             return events
         }
 

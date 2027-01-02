@@ -23,6 +23,10 @@ public final class StudioController: ObservableObject {
     @Published public var showHelp = false
     /// A string is being moved (shows the trash corner).
     @Published public var editingString = false
+    /// Learning your reach for Control mode, and which target (0…3) is showing.
+    @Published public var calibrating = false
+    @Published public var calibrationStep = 0
+    @Published public var hasCalibration = false
     /// Set by the app to open the update check.
     public var onCheckForUpdates: (@MainActor () -> Void)?
     public var appVersion: String {
@@ -72,6 +76,8 @@ public final class StudioController: ObservableObject {
     @Published public var modeSwitchProgress = 0.0
     @Published public var modeSwitchPoint: Vec2?
     private var hotkeyMonitors: [Any] = []
+    /// When the cursor's target last moved (for smooth drawing between camera frames).
+    private var lastCursorFrameTime: CFTimeInterval = 0
     private lazy var cursorDriver = CursorDriver()
     private lazy var wallAnimator = WallAnimator()
     private var held: GrabbedWindow?
@@ -166,6 +172,11 @@ public final class StudioController: ObservableObject {
         refreshDevices()
         cameraAccess = CameraPermission.currentAccess()
         session.instrument = instrument
+        if let data = UserDefaults.standard.data(forKey: "cursorCalibration"),
+           let cal = try? JSONDecoder().decode(CursorCalibration.self, from: data) {
+            session.cursor.calibration = cal
+            hasCalibration = true
+        }
     }
 
     /// Retry FaceTime permission after the user flips System Settings.
@@ -526,6 +537,7 @@ public final class StudioController: ObservableObject {
         if let frame = mailbox.consumeForGestures() {
             handFrameTimes.append(now)
             let events = session.process(frame)
+            if session.cursorMode { lastCursorFrameTime = CACurrentMediaTime() }
             applySessionState()
             for event in events {
                 StudioLogger.shared.logGesture(event)
@@ -552,8 +564,10 @@ public final class StudioController: ObservableObject {
             lastWallDirectionCheck = now
             refreshWallDirection()
         }
-        if session.cursorMode, !RuntimeContext.isRunningTests, let target = session.cursor.target {
-            cursorDriver.glide(toward: target)
+        if session.calibrating != nil { drawCalibration() }
+        if session.cursorMode, session.calibrating == nil, !RuntimeContext.isRunningTests, let target = session.cursor.target {
+            cursorDriver.glide(toward: target, velocity: session.cursor.velocity,
+                               ageSeconds: CACurrentMediaTime() - lastCursorFrameTime)
             if let p = cursorDriver.position {
                 wallAnimator.showCursorRing(at: p, pressed: cursorDriver.isPressed, primaryHeight: windowMover.primaryHeight)
             }
@@ -646,6 +660,11 @@ public final class StudioController: ObservableObject {
             cursorDriver.perform(m)
         case let .cursorMode(on):
             setCursorMode(on)
+        case let .calibrated(cal):
+            if let data = try? JSONEncoder().encode(cal) { UserDefaults.standard.set(data, forKey: "cursorCalibration") }
+            finishCalibrationUI(note: "Calibrated: the cursor now matches your reach")
+        case .calibrationFailed:
+            finishCalibrationUI(note: "Those four points didn't make a usable shape; try calibrating again")
         default:
             break
         }
@@ -656,11 +675,13 @@ public final class StudioController: ObservableObject {
     private func setCursorMode(_ on: Bool) {
         cursorMode = on
         guard !RuntimeContext.isRunningTests else { return }
+        session.cursor.screen = CursorDriver.screenSize
         if on, !WindowMover.hasPermission(prompt: true) {
             wallNote = "Allow Spatial Interface under System Settings › Privacy & Security › Accessibility so it can move the cursor"
             wallNoteUntil = CACurrentMediaTime() + 6
         }
         if !on {
+            if session.calibrating != nil { cancelCalibration() }
             cursorDriver.release()
             wallAnimator.hideCursorRing()
             if held != nil {
@@ -684,6 +705,48 @@ public final class StudioController: ObservableObject {
             if let f = savedWindowFrame { window.setFrame(f, display: true, animate: true) }
             savedWindowFrame = nil
         }
+    }
+
+    /// Point at four targets near the screen corners so the cursor matches your reach.
+    public func startCalibration() {
+        if !cursorMode { setMode(.control) }
+        session.calibrating = CalibrationRun()
+        calibrating = true
+        calibrationStep = 0
+        wallNote = "Point at each glowing target and hold still for a second"
+        wallNoteUntil = CACurrentMediaTime() + 4
+    }
+
+    public func cancelCalibration() {
+        session.calibrating = nil
+        finishCalibrationUI(note: "")
+    }
+
+    /// Forget your reach and go back to the standard mapping.
+    public func resetCalibration() {
+        session.cursor.calibration = nil
+        UserDefaults.standard.removeObject(forKey: "cursorCalibration")
+        hasCalibration = false
+    }
+
+    private func finishCalibrationUI(note: String) {
+        calibrating = false
+        hasCalibration = session.cursor.calibration != nil
+        if !RuntimeContext.isRunningTests { wallAnimator.hideCalibrationTarget() }
+        if !note.isEmpty {
+            wallNote = note
+            wallNoteUntil = CACurrentMediaTime() + 4
+        }
+    }
+
+    private func drawCalibration() {
+        guard let run = session.calibrating else { return }
+        if run.step != calibrationStep { calibrationStep = run.step }
+        guard !RuntimeContext.isRunningTests, run.step < 4 else { return }
+        let t = CursorCalibration.targets()[run.step]
+        let b = CGDisplayBounds(CGMainDisplayID())
+        let p = CGPoint(x: b.minX + CGFloat(t.x) * b.width, y: b.minY + CGFloat(t.y) * b.height)
+        wallAnimator.showCalibrationTarget(at: p, step: run.step, progress: run.progress, primaryHeight: windowMover.primaryHeight)
     }
 
     /// Switch between Studio and Control (menu bar, ⌃⌥M, the mode button, or a held peace sign).

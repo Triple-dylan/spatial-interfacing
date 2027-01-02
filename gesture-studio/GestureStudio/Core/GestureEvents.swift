@@ -20,6 +20,9 @@ public enum GestureEvent: Equatable, Sendable {
     case mouse(GestureCursor.Mouse)
     case cursorMode(Bool)
     case grabWindow(GrabEvent)
+    /// Control mode learned your reach.
+    case calibrated(CursorCalibration)
+    case calibrationFailed
 }
 
 public enum TipKind: String, Sendable, Equatable {
@@ -71,6 +74,8 @@ public struct GestureEventCollector {
         case let .mouse(m): return "mouse:\(m)"
         case let .cursorMode(on): return "cursorMode:\(on)"
         case let .grabWindow(g): return "grabWindow:\(g)"
+        case .calibrated: return "calibrated"
+        case .calibrationFailed: return "calibrationFailed"
         }
     }
 }
