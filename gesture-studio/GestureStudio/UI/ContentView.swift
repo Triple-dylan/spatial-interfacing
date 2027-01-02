@@ -81,6 +81,9 @@ struct ContentView: View {
                 }
 
 
+                if controller.cursorMode {
+                    cursorModeOverlay
+                } else {
                 XRayWindowView()
 
                 GestureOverlayView()
@@ -156,12 +159,40 @@ struct ContentView: View {
                     }
                     .padding(16)
                 }
+                }
             }
             .onAppear { controller.updateViewSize(geo.size) }
             .onChange(of: geo.size) { _, newSize in
                 controller.updateViewSize(newSize)
             }
         }
+    }
+
+    /// The small always-on-top window while your hand drives the cursor.
+    private var cursorModeOverlay: some View {
+        VStack(spacing: 6) {
+            HStack {
+                Circle().fill(Color.green).frame(width: 8, height: 8)
+                Text("Hand cursor on")
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                Spacer()
+                Button("Stop") { controller.stopCursor() }
+                    .controlSize(.small)
+            }
+            Spacer()
+            if !controller.wallNote.isEmpty {
+                Text(controller.wallNote)
+                    .font(.system(size: 11, weight: .medium))
+                    .multilineTextAlignment(.center)
+            }
+            Text("Point to move · quick pinch to click · hold pinch to drag · fist + swipe up throws the window to the wall")
+                .font(.system(size: 10))
+                .multilineTextAlignment(.center)
+                .opacity(0.85)
+        }
+        .foregroundStyle(.white)
+        .padding(10)
+        .background(LinearGradient(colors: [.black.opacity(0.55), .clear, .black.opacity(0.6)], startPoint: .top, endPoint: .bottom))
     }
 
     private var hintPill: some View {
@@ -212,7 +243,7 @@ struct ContentView: View {
                 .controlSize(.small)
             }
 
-            Text("· W wall · B back · X x-ray · C clear · R rotate · M mirror · S scale (\(controller.scaleName.rawValue)) · D debug · P perf")
+            Text("· K hand cursor · W wall · B back · X x-ray · C clear · R rotate · M mirror · S scale (\(controller.scaleName.rawValue)) · D debug · P perf")
                 .font(.system(size: 11))
                 .foregroundStyle(.white.opacity(0.85))
         }
@@ -233,6 +264,7 @@ struct ContentView: View {
         case "x": controller.perform(.toggleXRay)
         case "w": controller.performWall(.throwToWall)
         case "b": controller.performWall(.bringBack)
+        case "k": controller.perform(.toggleCursor)
         case "r": controller.rotateVideo()
         default: break
         }

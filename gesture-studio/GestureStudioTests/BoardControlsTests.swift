@@ -50,7 +50,7 @@ final class BoardControlsTests: XCTestCase {
     }
 
     func testButtonsAreClearBoardAndXRay() {
-        XCTAssertEqual(BoardLayout.buttons().map(\.action), [.clearBoard, .toggleXRay])
+        XCTAssertEqual(BoardLayout.buttons().map(\.action), [.clearBoard, .toggleXRay, .toggleCursor])
     }
 
 }

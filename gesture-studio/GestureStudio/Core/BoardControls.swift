@@ -8,6 +8,7 @@ public struct BoardTarget: Equatable, Sendable, Identifiable {
         case toggleXRay
         case closeXRay
         case selectInstrument(Instrument)
+        case toggleCursor
     }
 
     public var id: String
@@ -39,6 +40,11 @@ public enum BoardLayout {
                 id: "xray",
                 rect: CGRectLike(x: margin + buttonSize.x + buttonGap, y: margin, w: buttonSize.x, h: buttonSize.y),
                 action: .toggleXRay
+            ),
+            BoardTarget(
+                id: "cursor",
+                rect: CGRectLike(x: margin + 2 * (buttonSize.x + buttonGap), y: margin, w: buttonSize.x, h: buttonSize.y),
+                action: .toggleCursor
             ),
         ]
     }

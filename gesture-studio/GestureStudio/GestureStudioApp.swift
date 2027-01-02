@@ -10,7 +10,7 @@ struct GestureStudioApp: App {
         WindowGroup("Gesture Studio") {
             ContentView()
                 .environmentObject(controller)
-                .frame(minWidth: 900, minHeight: 600)
+                .frame(minWidth: controller.cursorMode ? 280 : 900, minHeight: controller.cursorMode ? 170 : 600)
                 .onAppear {
                     appDelegate.controller = controller
                 }
