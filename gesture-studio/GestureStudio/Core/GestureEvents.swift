@@ -16,6 +16,7 @@ public enum GestureEvent: Equatable, Sendable {
     case xrayOpened
     case xrayClosed
     case instrumentChanged(Instrument)
+    case wall(WallGesture)
 }
 
 public enum TipKind: String, Sendable, Equatable {
@@ -63,6 +64,7 @@ public struct GestureEventCollector {
         case .xrayOpened: return "xrayOpened"
         case .xrayClosed: return "xrayClosed"
         case let .instrumentChanged(i): return "instrument:\(i.rawValue)"
+        case let .wall(g): return "wall:\(g.rawValue)"
         }
     }
 }
