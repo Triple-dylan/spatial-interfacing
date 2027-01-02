@@ -10,6 +10,8 @@ public struct StudioSession {
     public var dwell = DwellPress()
     /// The X-ray window (closed until the X-ray button is pressed).
     public var xray = XRayWindow()
+    /// What the strings sound like.
+    public var instrument: Instrument = .default
     private var lastFrameMs: Double?
 
     public init(viewSize: Vec2 = Vec2(1280, 800)) {
@@ -36,7 +38,7 @@ public struct StudioSession {
 
     /// Buttons and delete handles on screen right now.
     public var targets: [BoardTarget] {
-        BoardLayout.targets(strings: strings.strings, xray: xray)
+        BoardLayout.targets(strings: strings.strings, xray: xray, viewWidth: viewSize.x)
     }
 
     /// Run a button or delete handle, from a fingertip hold or a mouse click.
@@ -58,6 +60,10 @@ public struct StudioSession {
             guard xray.isOpen else { return [] }
             xray.close()
             return [.xrayClosed]
+        case let .selectInstrument(i):
+            guard i != instrument else { return [] }
+            instrument = i
+            return [.instrumentChanged(i)]
         }
     }
 

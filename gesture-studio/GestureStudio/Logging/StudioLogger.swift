@@ -55,6 +55,7 @@ public final class StudioLogger: @unchecked Sendable {
         case .boardCleared: logEvent("board_cleared")
         case .xrayOpened: logEvent("xray_opened")
         case .xrayClosed: logEvent("xray_closed")
+        case let .instrumentChanged(i): logEvent("instrument \(i.rawValue)")
         }
     }
 

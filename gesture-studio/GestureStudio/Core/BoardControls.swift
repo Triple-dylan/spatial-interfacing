@@ -7,6 +7,7 @@ public struct BoardTarget: Equatable, Sendable, Identifiable {
         case deleteString(Int)
         case toggleXRay
         case closeXRay
+        case selectInstrument(Instrument)
     }
 
     public var id: String
@@ -51,8 +52,29 @@ public enum BoardLayout {
         return CGRectLike(x: c.x - handleSize / 2, y: c.y - handleSize / 2, w: handleSize, h: handleSize)
     }
 
-    public static func targets(strings: [HarpString], xray: XRayWindow = XRayWindow()) -> [BoardTarget] {
+    public static let instrumentButtonSize = Vec2(92, 32)
+
+    /// Acoustic / Electric / Harp picker in the top-right corner.
+    public static func instrumentButtons(viewWidth: Double) -> [BoardTarget] {
+        let all = Instrument.allCases
+        let gap = 6.0
+        let total = Double(all.count) * instrumentButtonSize.x + Double(all.count - 1) * gap
+        var x = viewWidth - margin - total
+        var out: [BoardTarget] = []
+        for i in all {
+            out.append(BoardTarget(
+                id: "sound.\(i.rawValue)",
+                rect: CGRectLike(x: x, y: margin + 4, w: instrumentButtonSize.x, h: instrumentButtonSize.y),
+                action: .selectInstrument(i)
+            ))
+            x += instrumentButtonSize.x + gap
+        }
+        return out
+    }
+
+    public static func targets(strings: [HarpString], xray: XRayWindow = XRayWindow(), viewWidth: Double? = nil) -> [BoardTarget] {
         var out = buttons()
+        if let viewWidth { out += instrumentButtons(viewWidth: viewWidth) }
         if xray.isOpen {
             out.append(BoardTarget(id: "xray.close", rect: xray.closeHandle, action: .closeXRay))
         }

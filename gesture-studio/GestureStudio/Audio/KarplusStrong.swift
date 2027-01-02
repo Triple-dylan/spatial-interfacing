@@ -69,6 +69,14 @@ public final class KarplusVoice {
     private var main: KarplusLine
     private var twin: KarplusLine
     private var twinLevel = 0.32
+    /// Recent string output, for the pickup's position comb.
+    private var history = [Double](repeating: 0, count: 4096)
+    private var historyIndex = 0
+    private var pickupDelay = 0
+    private var pickNoiseSamples = 0
+    private var pickNoiseLevel = 0.0
+    private var pickNoiseState: UInt64 = 1
+    private var pickNoisePrev = 0.0
     private var attackSamplesRemaining = 0
     private var attackTotal = 0
     private var envelope = 0.0
@@ -89,22 +97,38 @@ public final class KarplusVoice {
     }
 
     /// Trigger a new note. `velocity` 0...1 (harder = brighter); `amplitude` is the level.
-    public func pluck(frequency: Double, amplitude: Double = 0.7, velocity: Double = 0.7, attackMs: Double = 3.0) {
+    public func pluck(frequency: Double, amplitude: Double = 0.7, velocity: Double = 0.7, attackMs: Double? = nil,
+                      voicing: Voicing = .harp) {
         self.frequency = frequency
         let v = Geometry.clamp(velocity, 0, 1)
-        let decay = Self.decaySeconds(for: frequency)
+        let decay = voicing.decay(frequency)
         // Harder plucks keep more high harmonics.
-        let damping = 0.5 - 0.22 * v
+        let damping = Geometry.clamp(voicing.damping(v), 0.05, 0.5)
         main.tune(frequency: frequency, sampleRate: sampleRate, damping: damping, decaySeconds: decay)
-        let twinFreq = frequency * pow(2.0, Self.twinDetuneCents / 1200.0)
-        twin.tune(frequency: twinFreq, sampleRate: sampleRate, damping: damping + 0.05, decaySeconds: decay * 0.8)
+        let twinFreq = frequency * pow(2.0, voicing.twinCents / 1200.0)
+        twin.tune(frequency: twinFreq, sampleRate: sampleRate, damping: min(0.5, damping + 0.05), decaySeconds: decay * 0.8)
+        twinLevel = voicing.twinLevel
 
+        let smooth = Geometry.clamp(voicing.excitationSmooth(v), 0, 0.95)
         let n = main.integerDelay
-        main.load(Self.excitation(count: n, amplitude: amplitude, velocity: v, seed: UInt64(frequency * 1000)))
+        main.load(Self.excitation(count: n, amplitude: amplitude, velocity: v, seed: UInt64(frequency * 1000),
+                                  smooth: smooth, pluckPosition: voicing.pluckPosition))
         twin.load(Self.excitation(count: twin.integerDelay, amplitude: amplitude, velocity: v,
-                                  seed: UInt64(frequency * 1000) ^ 0xA5A5))
+                                  seed: UInt64(frequency * 1000) ^ 0xA5A5, smooth: smooth, pluckPosition: voicing.pluckPosition))
 
-        attackTotal = max(1, Int(sampleRate * attackMs / 1000.0))
+        if let pos = voicing.pickupPosition {
+            pickupDelay = max(1, min(history.count - 1, Int((2 * pos * sampleRate / max(frequency, 20)).rounded())))
+        } else {
+            pickupDelay = 0
+        }
+        for i in history.indices { history[i] = 0 }
+        historyIndex = 0
+        pickNoiseLevel = voicing.pickNoise * amplitude * (0.5 + 0.5 * v)
+        pickNoiseSamples = voicing.pickNoise > 0 ? Int(sampleRate * 0.006) : 0
+        pickNoiseState = UInt64(frequency * 7919) | 1
+        pickNoisePrev = 0
+
+        attackTotal = max(1, Int(sampleRate * (attackMs ?? voicing.attackMs) / 1000.0))
         attackSamplesRemaining = attackTotal
         envelope = amplitude
         active = true
@@ -113,7 +137,8 @@ public final class KarplusVoice {
 
     /// Noise burst, low-passed more for soft plucks, with a comb notch for a
     /// pluck point about 1/7 along the string (a warm harp tone), zero mean.
-    static func excitation(count n: Int, amplitude: Double, velocity: Double, seed: UInt64) -> [Double] {
+    static func excitation(count n: Int, amplitude: Double, velocity: Double, seed: UInt64,
+                           smooth smoothing: Double? = nil, pluckPosition: Double = 1.0 / 7.0) -> [Double] {
         guard n > 0 else { return [] }
         var state = seed ^ 0x9E3779B97F4A7C15
         var raw = [Double](repeating: 0, count: n)
@@ -122,14 +147,14 @@ public final class KarplusVoice {
             raw[i] = Double(state >> 11) / Double(1 << 53) * 2 - 1
         }
         // One-pole low-pass: softer plucks are darker.
-        let smooth = 0.75 - 0.6 * velocity
+        let smooth = smoothing ?? (0.75 - 0.6 * velocity)
         var lp = 0.0
         for i in 0..<n {
             lp = smooth * lp + (1 - smooth) * raw[i]
             raw[i] = lp
         }
         // Pluck-position comb.
-        let p = max(1, Int(Double(n) / 7.0))
+        let p = max(1, Int(Double(n) * pluckPosition))
         var shaped = [Double](repeating: 0, count: n)
         for i in 0..<n {
             shaped[i] = raw[i] - raw[(i - p + n) % n]
@@ -142,6 +167,22 @@ public final class KarplusVoice {
 
     private func nextSample() -> Double {
         var sample = main.next() + twinLevel * twin.next()
+        if pickupDelay > 0 {
+            // A magnetic pickup hears the string at one point along it.
+            let past = history[(historyIndex - pickupDelay + history.count) % history.count]
+            history[historyIndex] = sample
+            historyIndex = (historyIndex + 1) % history.count
+            sample = 0.6 * (sample - past)
+        }
+        if pickNoiseSamples > 0 {
+            pickNoiseState = pickNoiseState &* 6364136223846793005 &+ 1442695040888963407
+            let white = Double(pickNoiseState >> 11) / Double(1 << 53) * 2 - 1
+            let bright = white - pickNoisePrev
+            pickNoisePrev = white
+            let t = Double(pickNoiseSamples) / (sampleRate * 0.006)
+            sample += bright * pickNoiseLevel * t * t
+            pickNoiseSamples -= 1
+        }
         if attackSamplesRemaining > 0 {
             let env = 1.0 - Double(attackSamplesRemaining) / Double(attackTotal)
             sample *= env
@@ -187,10 +228,25 @@ public final class KarplusPolyEngine: @unchecked Sendable {
     public let voices: [KarplusVoice]
     public let sampleRate: Double
     private let lock = NSLock()
+    private var voicing: Voicing = .forInstrument(.default)
+    private var tone: ToneStage
+    public private(set) var instrument: Instrument = .default
 
-    public init(voiceCount: Int = 16, sampleRate: Double = 48_000) {
+    public init(voiceCount: Int = 16, sampleRate: Double = 48_000, instrument: Instrument = .default) {
         self.sampleRate = sampleRate
         self.voices = (0..<voiceCount).map { _ in KarplusVoice(sampleRate: sampleRate) }
+        self.instrument = instrument
+        self.voicing = .forInstrument(instrument)
+        self.tone = ToneStage(instrument, sampleRate: sampleRate)
+    }
+
+    /// Switch instruments; ringing notes keep their old voicing but get the new body.
+    public func setInstrument(_ i: Instrument) {
+        lock.lock(); defer { lock.unlock() }
+        guard i != instrument else { return }
+        instrument = i
+        voicing = .forInstrument(i)
+        tone = ToneStage(i, sampleRate: sampleRate)
     }
 
     public var activeCount: Int {
@@ -202,7 +258,7 @@ public final class KarplusPolyEngine: @unchecked Sendable {
     public func noteOn(frequency: Double, amplitude: Double = 0.7, velocity: Double = 0.7) -> Int {
         lock.lock(); defer { lock.unlock() }
         if let idx = voices.firstIndex(where: { !$0.active }) {
-            voices[idx].pluck(frequency: frequency, amplitude: amplitude, velocity: velocity)
+            voices[idx].pluck(frequency: frequency, amplitude: amplitude, velocity: velocity, voicing: voicing)
             return idx
         }
         var oldestIdx = 0
@@ -213,7 +269,7 @@ public final class KarplusPolyEngine: @unchecked Sendable {
                 oldestIdx = i
             }
         }
-        voices[oldestIdx].pluck(frequency: frequency, amplitude: amplitude, velocity: velocity)
+        voices[oldestIdx].pluck(frequency: frequency, amplitude: amplitude, velocity: velocity, voicing: voicing)
         return oldestIdx
     }
 
@@ -223,9 +279,11 @@ public final class KarplusPolyEngine: @unchecked Sendable {
         for v in voices where v.active {
             v.render(into: &buffer, frameCount: frameCount)
         }
-        // Gentle soft clip so several strings at once saturate smoothly instead of clicking.
+        // Body or amp, then a gentle soft clip so several strings at once saturate
+        // smoothly instead of clicking.
         for i in buffer.indices {
-            buffer[i] = tanhf(buffer[i] * 0.9)
+            let shaped = tone.process(Double(buffer[i]))
+            buffer[i] = Float(tanh(shaped * 0.9))
         }
         return buffer
     }
